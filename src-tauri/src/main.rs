@@ -329,7 +329,8 @@ async fn get_media_edit(
         let Some(rec) = rec else {
             return Ok(None);
         };
-        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let params =
+            photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
         let preview_path = if let Some(d) = detail {
             if !params.is_identity() && !d.mime_type.starts_with("video/") {
                 photoagent_thumbnails::validate_source_fingerprint(
@@ -552,12 +553,19 @@ async fn export_for_share_cmd(
         db.resolve_selection_paths(&selection, 50, true)
             .map_err(|e| e.to_string())?
     };
-    let paths: Vec<PathBuf> = items.into_iter().map(|(_, p, _)| PathBuf::from(p)).collect();
+    let paths: Vec<PathBuf> = items
+        .into_iter()
+        .map(|(_, p, _)| PathBuf::from(p))
+        .collect();
     let dir = PathBuf::from(&dest_dir);
     let edge = max_edge.unwrap_or(1600);
     let exported = tauri::async_runtime::spawn_blocking(move || {
         photoagent_thumbnails::prepare_share_export(&paths, &dir, edge)
-            .map(|v| v.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .map(|v| {
+                v.into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
             .map_err(|e| e.to_string())
     })
     .await
@@ -587,7 +595,10 @@ async fn render_collage_cmd(
         db.resolve_selection_paths(&selection, 16, true)
             .map_err(|e| e.to_string())?
     };
-    let paths: Vec<PathBuf> = items.into_iter().map(|(_, p, _)| PathBuf::from(p)).collect();
+    let paths: Vec<PathBuf> = items
+        .into_iter()
+        .map(|(_, p, _)| PathBuf::from(p))
+        .collect();
     let out_dir = if options.preview_only {
         state.app_data_dir.join("edit_previews")
     } else {
@@ -722,7 +733,8 @@ async fn undo_media_edit_cmd(
             (rec, detail)
         };
         let Some(rec) = rec else { return Ok(None) };
-        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let params =
+            photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
         let preview_path = if let Some(d) = detail {
             photoagent_thumbnails::validate_source_fingerprint(
                 Path::new(&d.path),
@@ -768,7 +780,8 @@ async fn restore_edit_revision_cmd(
             (rec, detail)
         };
         let Some(rec) = rec else { return Ok(None) };
-        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let params =
+            photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
         let preview_path = if let Some(d) = detail {
             photoagent_thumbnails::validate_source_fingerprint(
                 Path::new(&d.path),
@@ -1015,7 +1028,10 @@ fn open_with_default_app(path: String, state: State<'_, AppState>) -> Result<(),
     }
     #[cfg(windows)]
     {
-        let clean = target.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        let clean = target
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_owned();
         std::process::Command::new("explorer.exe")
             .arg(clean)
             .spawn()

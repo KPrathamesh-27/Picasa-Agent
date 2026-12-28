@@ -748,9 +748,18 @@ impl Catalogue {
                 .filter_map(Result::ok)
                 .collect();
             for (col, ddl) in [
-                ("duration_ms", "ALTER TABLE media_metadata ADD COLUMN duration_ms INTEGER;"),
-                ("video_codec", "ALTER TABLE media_metadata ADD COLUMN video_codec TEXT;"),
-                ("audio_codec", "ALTER TABLE media_metadata ADD COLUMN audio_codec TEXT;"),
+                (
+                    "duration_ms",
+                    "ALTER TABLE media_metadata ADD COLUMN duration_ms INTEGER;",
+                ),
+                (
+                    "video_codec",
+                    "ALTER TABLE media_metadata ADD COLUMN video_codec TEXT;",
+                ),
+                (
+                    "audio_codec",
+                    "ALTER TABLE media_metadata ADD COLUMN audio_codec TEXT;",
+                ),
                 ("fps", "ALTER TABLE media_metadata ADD COLUMN fps REAL;"),
             ] {
                 if !cols.contains(col) {
@@ -1178,7 +1187,8 @@ impl Catalogue {
                         {
                             continue;
                         }
-                        if let Ok(actual_sha) = photoagent_filesystem::sha256_file(Path::new(&c.path))
+                        if let Ok(actual_sha) =
+                            photoagent_filesystem::sha256_file(Path::new(&c.path))
                         {
                             if &actual_sha == expected_sha {
                                 sha_matches.push(idx);
@@ -1188,8 +1198,7 @@ impl Catalogue {
                     let stale_dups = stale_sha_counts.get(expected_sha).copied().unwrap_or(0);
                     if sha_matches.len() == 1 && stale_dups == 1 {
                         matched_idx = Some(sha_matches[0]);
-                    } else if sha_matches.len() > 1 || (stale_dups > 1 && !sha_matches.is_empty())
-                    {
+                    } else if sha_matches.len() > 1 || (stale_dups > 1 && !sha_matches.is_empty()) {
                         let fn_matches: Vec<usize> = sha_matches
                             .into_iter()
                             .filter(|&idx| cands[idx].filename == s.filename)
@@ -1261,7 +1270,8 @@ impl Catalogue {
             let mut del_bak = tx.prepare("DELETE FROM backup_items WHERE media_id=?")?;
             let mut del_manifest = tx.prepare("DELETE FROM backup_manifest WHERE media_id=?")?;
             let mut del_flags = tx.prepare("DELETE FROM media_flags WHERE media_id=?")?;
-            let mut del_edit_rev = tx.prepare("DELETE FROM media_edit_revisions WHERE media_id=?")?;
+            let mut del_edit_rev =
+                tx.prepare("DELETE FROM media_edit_revisions WHERE media_id=?")?;
             let mut del_edit = tx.prepare("DELETE FROM media_edits WHERE media_id=?")?;
             let mut del_file = tx.prepare("DELETE FROM media_files WHERE id=?")?;
             for stale_id in stale_ids {
@@ -1704,18 +1714,16 @@ impl Catalogue {
     }
 
     pub fn delete_smart_album(&mut self, id: &str) -> Result<(), Error> {
-        self.conn.execute("DELETE FROM smart_albums WHERE id=?", [id])?;
+        self.conn
+            .execute("DELETE FROM smart_albums WHERE id=?", [id])?;
         Ok(())
     }
 
     pub fn relocate_root(&mut self, root_id: &str, new_root_path: &Path) -> Result<usize, Error> {
         let new_root = new_root_path.to_string_lossy().into_owned();
         let tx = self.conn.transaction()?;
-        let old_root: String = tx.query_row(
-            "SELECT path FROM roots WHERE id=?",
-            [root_id],
-            |r| r.get(0),
-        )?;
+        let old_root: String =
+            tx.query_row("SELECT path FROM roots WHERE id=?", [root_id], |r| r.get(0))?;
         if old_root == new_root {
             return Ok(0);
         }
@@ -2407,13 +2415,17 @@ impl Catalogue {
                             updated_at=excluded.updated_at",
                     )?;
                     for id in ids {
-                        changed += stmt.execute(params![id, i64::from(schema_version), edit_json, now])?;
+                        changed +=
+                            stmt.execute(params![id, i64::from(schema_version), edit_json, now])?;
                     }
                 }
                 tx.commit()?;
                 Ok(changed)
             }
-            SelectionDescriptor::AllMatching { query, excluded_ids } => {
+            SelectionDescriptor::AllMatching {
+                query,
+                excluded_ids,
+            } => {
                 let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
                 clauses.push("m.mime_type LIKE 'image/%'".to_owned());
                 let tx = self.conn.transaction()?;
@@ -5392,9 +5404,14 @@ mod tests {
         let (img_id, vid_id) = (img.id.to_string(), vid.id.to_string());
         c.add_scan(&root, &[img, vid]).unwrap();
 
-        let rec = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.2}").unwrap();
+        let rec = c
+            .upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.2}")
+            .unwrap();
         assert_eq!(rec.schema_version, 1);
-        assert_eq!(c.get_media_edit(&img_id).unwrap().unwrap().edit_json, "{\"brightness\":0.2}");
+        assert_eq!(
+            c.get_media_edit(&img_id).unwrap().unwrap().edit_json,
+            "{\"brightness\":0.2}"
+        );
 
         c.delete_media_edit(&img_id).unwrap();
         assert!(c.get_media_edit(&img_id).unwrap().is_none());
@@ -5415,14 +5432,21 @@ mod tests {
         assert!(c.get_media_edit(&vid_id).unwrap().is_none());
 
         // Persistent revision history + undo/restore across restart
-        let r1 = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.1}").unwrap();
-        let r2 = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.4}").unwrap();
+        let r1 = c
+            .upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.1}")
+            .unwrap();
+        let r2 = c
+            .upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.4}")
+            .unwrap();
         assert_ne!(r1.current_revision_id, r2.current_revision_id);
         let revs = c.list_edit_revisions(&img_id).unwrap();
         assert!(revs.len() >= 2);
         let undone = c.undo_media_edit(&img_id).unwrap().unwrap();
         assert_eq!(undone.edit_json, "{\"brightness\":0.1}");
-        let restored = c.restore_edit_revision(&img_id, &r2.current_revision_id.unwrap()).unwrap().unwrap();
+        let restored = c
+            .restore_edit_revision(&img_id, &r2.current_revision_id.unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(restored.edit_json, "{\"brightness\":0.4}");
     }
 
@@ -5457,7 +5481,9 @@ mod tests {
         )
         .unwrap();
 
-        let hits = c.semantic_search("clip-vit-b32", &[0.9, 0.1, 0.0, 0.0], 10, 0.5).unwrap();
+        let hits = c
+            .semantic_search("clip-vit-b32", &[0.9, 0.1, 0.0, 0.0], 10, 0.5)
+            .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].media.id, id1);
         assert!(hits[0].score > 0.85);
@@ -5556,7 +5582,8 @@ mod tests {
 
         let album = c.create_album("Trip").unwrap();
         c.add_to_album(&album.id, &[orig_id.clone()]).unwrap();
-        c.upsert_media_edit(&orig_id, 1, "fp1", "{\"brightness\":0.25}").unwrap();
+        c.upsert_media_edit(&orig_id, 1, "fp1", "{\"brightness\":0.25}")
+            .unwrap();
 
         // Simulate external move/rename in Explorer
         let moved_dir = root.join("sub");
@@ -5565,7 +5592,10 @@ mod tests {
         std::fs::rename(&orig_path, &moved_path).unwrap();
 
         let m_moved = ScannedMedia {
-            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, moved_path.to_string_lossy().as_bytes()),
+            id: Uuid::new_v5(
+                &Uuid::NAMESPACE_URL,
+                moved_path.to_string_lossy().as_bytes(),
+            ),
             root_path: root.clone(),
             path: moved_path.clone(),
             filename: "renamed.jpg".to_owned(),

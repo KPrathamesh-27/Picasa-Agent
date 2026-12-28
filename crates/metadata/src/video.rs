@@ -141,7 +141,9 @@ fn extract_via_media_foundation(path: &Path) -> Option<VideoMetadata> {
         let mut meta = VideoMetadata::default();
 
         // Duration in 100-ns units
-        if let Ok(prop) = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) {
+        if let Ok(prop) =
+            reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+        {
             let dur_100ns = prop.Anonymous.Anonymous.Anonymous.uhVal;
             if dur_100ns > 0 {
                 meta.duration_ms = Some((dur_100ns / 10_000) as i64);
@@ -149,7 +151,9 @@ fn extract_via_media_foundation(path: &Path) -> Option<VideoMetadata> {
         }
 
         // Video stream attributes
-        if let Ok(vtype) = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) {
+        if let Ok(vtype) =
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+        {
             if let Ok(packed_size) = vtype.GetUINT64(&MF_MT_FRAME_SIZE) {
                 let w = (packed_size >> 32) as i64;
                 let h = (packed_size & 0xFFFF_FFFF) as i64;
@@ -174,7 +178,9 @@ fn extract_via_media_foundation(path: &Path) -> Option<VideoMetadata> {
         }
 
         // Audio stream attributes
-        if let Ok(atype) = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) {
+        if let Ok(atype) =
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
+        {
             if let Ok(subtype) = atype.GetGUID(&MF_MT_SUBTYPE) {
                 meta.audio_codec = mf_audio_codec_name(&subtype);
             }
@@ -217,7 +223,11 @@ fn parse_iso6709_location(raw: &str) -> Option<(f64, f64)> {
         .map(|p| p + 1)
         .unwrap_or(rest.len());
     let lon: f64 = rest[..end_lon].parse().ok()?;
-    if lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+    if lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+    {
         Some((lat, lon))
     } else {
         None
@@ -229,8 +239,15 @@ fn extract_via_ffprobe(path: &Path) -> Option<VideoMetadata> {
         return None;
     }
     let mut cmd = std::process::Command::new("ffprobe");
-    cmd.args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
-        .arg(path);
+    cmd.args([
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+    ])
+    .arg(path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

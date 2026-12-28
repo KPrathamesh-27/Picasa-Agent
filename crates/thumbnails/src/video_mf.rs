@@ -7,8 +7,8 @@ pub fn extract_video_frame_mf(path: &Path) -> Option<(image::RgbImage, u32, u32)
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Media::MediaFoundation::*;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
     thread_local! {
         static MF_INIT: bool = unsafe {
@@ -39,10 +39,18 @@ pub fn extract_video_frame_mf(path: &Path) -> Option<(image::RgbImage, u32, u32)
 
         // Configure output to uncompressed RGB32 (BGRX)
         let out_type = MFCreateMediaType().ok()?;
-        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
-        out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
+        out_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .ok()?;
+        out_type
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+            .ok()?;
         reader
-            .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &out_type)
+            .SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                None,
+                &out_type,
+            )
             .ok()?;
 
         let current_type = reader
@@ -118,9 +126,7 @@ pub fn extract_video_frame_mf(path: &Path) -> Option<(image::RgbImage, u32, u32)
 
         let mut data_ptr: *mut u8 = std::ptr::null_mut();
         let mut cur_len = 0u32;
-        buffer
-            .Lock(&mut data_ptr, None, Some(&mut cur_len))
-            .ok()?;
+        buffer.Lock(&mut data_ptr, None, Some(&mut cur_len)).ok()?;
 
         let expected_min = (width as usize)
             .checked_mul(height as usize)?

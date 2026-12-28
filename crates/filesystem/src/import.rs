@@ -1,4 +1,6 @@
-use crate::{copy_file_verified, discover_with_options, sha256_file, Candidate, DiscoveryOptions, FsError};
+use crate::{
+    copy_file_verified, discover_with_options, sha256_file, Candidate, DiscoveryOptions, FsError,
+};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -81,10 +83,14 @@ pub fn import_from_folder(
     std::fs::create_dir_all(dest_dir)?;
 
     let mut candidates: Vec<Candidate> = Vec::new();
-    let (_, cancelled) =
-        discover_with_options(source_dir, &DiscoveryOptions::default(), &should_continue, |c| {
+    let (_, cancelled) = discover_with_options(
+        source_dir,
+        &DiscoveryOptions::default(),
+        &should_continue,
+        |c| {
             candidates.push(c);
-        })?;
+        },
+    )?;
     let batch_id = uuid::Uuid::new_v4().to_string();
     if cancelled {
         return Ok(ImportReport {
@@ -101,9 +107,14 @@ pub fn import_from_folder(
     let mut seen_hashes = existing_hashes.clone();
     // Seed hashes of files already present in dest_dir for crash/interruption idempotency
     let mut existing_dest = Vec::new();
-    let _ = discover_with_options(dest_dir, &DiscoveryOptions::default(), &should_continue, |c| {
-        existing_dest.push(c);
-    });
+    let _ = discover_with_options(
+        dest_dir,
+        &DiscoveryOptions::default(),
+        &should_continue,
+        |c| {
+            existing_dest.push(c);
+        },
+    );
     for d in existing_dest {
         if let Ok(h) = sha256_file(&d.path) {
             seen_hashes.insert(h);

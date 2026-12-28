@@ -140,7 +140,8 @@ pub fn apply_edits(src: &RgbImage, params: &EditParams) -> RgbImage {
     let bright_offset = params.brightness.clamp(-1.0, 1.0) * 64.0;
     let temp = params.temperature.clamp(-1.0, 1.0) * 28.0;
     let sat = 1.0 + params.saturation.clamp(-1.0, 1.0);
-    let sh_boost = params.shadows.clamp(-1.0, 1.0) * 45.0 + params.fill_light.clamp(0.0, 1.0) * 55.0;
+    let sh_boost =
+        params.shadows.clamp(-1.0, 1.0) * 45.0 + params.fill_light.clamp(0.0, 1.0) * 55.0;
     let hi_adj = params.highlights.clamp(-1.0, 1.0) * 45.0;
     let span = (hi_luma - lo_luma).max(1.0);
 
@@ -211,7 +212,10 @@ pub fn compute_source_fingerprint(path: &Path) -> Result<String, ThumbnailError>
 }
 
 /// Validates that `src` still matches `expected_fingerprint` before applying an edit recipe.
-pub fn validate_source_fingerprint(src: &Path, expected_fingerprint: &str) -> Result<(), ThumbnailError> {
+pub fn validate_source_fingerprint(
+    src: &Path,
+    expected_fingerprint: &str,
+) -> Result<(), ThumbnailError> {
     if expected_fingerprint.is_empty() {
         return Ok(());
     }
@@ -284,7 +288,11 @@ pub fn export_edited_copy(
         .and_then(|e| e.to_str())
         .map(|e| {
             let l = e.to_ascii_lowercase();
-            if l == "png" { "png" } else { "jpg" }
+            if l == "png" {
+                "png"
+            } else {
+                "jpg"
+            }
         })
         .unwrap_or("jpg");
     let dest = unique_export_path(dest_dir, stem, ext);
@@ -332,7 +340,9 @@ mod tests {
     fn export_edited_copy_avoids_collisions_and_preserves_original() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("sample.png");
-        RgbImage::from_pixel(8, 8, Rgb([10, 20, 30])).save(&src).unwrap();
+        RgbImage::from_pixel(8, 8, Rgb([10, 20, 30]))
+            .save(&src)
+            .unwrap();
         let orig_bytes = fs::read(&src).unwrap();
 
         let p = EditParams {
@@ -356,60 +366,99 @@ mod tests {
             }
         }
         let mut cur = base.clone();
-        let rot90 = EditParams { rotate_steps: 1, ..Default::default() };
+        let rot90 = EditParams {
+            rotate_steps: 1,
+            ..Default::default()
+        };
         for _ in 0..4 {
             cur = apply_edits(&cur, &rot90);
         }
         assert_eq!(cur.dimensions(), base.dimensions());
         assert_eq!(cur.as_raw(), base.as_raw());
 
-        let flip = EditParams { flip_h: true, flip_v: true, ..Default::default() };
+        let flip = EditParams {
+            flip_h: true,
+            flip_v: true,
+            ..Default::default()
+        };
         let f2 = apply_edits(&apply_edits(&base, &flip), &flip);
         assert_eq!(f2.as_raw(), base.as_raw());
 
         // 2. Extreme brightness/contrast + highlights/shadows + temperature
         let mut tone_src = RgbImage::new(2, 1);
-        tone_src.put_pixel(0, 0, Rgb([20, 20, 20]));   // shadow
+        tone_src.put_pixel(0, 0, Rgb([20, 20, 20])); // shadow
         tone_src.put_pixel(1, 0, Rgb([230, 230, 230])); // highlight
-        let warm_sh = apply_edits(&tone_src, &EditParams {
-            shadows: 0.8,
-            highlights: -0.8,
-            temperature: 1.0,
-            ..Default::default()
-        });
-        assert!(warm_sh.get_pixel(0, 0).0[0] > 20);   // shadow lifted
-        assert!(warm_sh.get_pixel(1, 0).0[0] < 230);  // highlight pulled down
+        let warm_sh = apply_edits(
+            &tone_src,
+            &EditParams {
+                shadows: 0.8,
+                highlights: -0.8,
+                temperature: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!(warm_sh.get_pixel(0, 0).0[0] > 20); // shadow lifted
+        assert!(warm_sh.get_pixel(1, 0).0[0] < 230); // highlight pulled down
         assert!(warm_sh.get_pixel(0, 0).0[0] > warm_sh.get_pixel(0, 0).0[2]); // warm R > B
 
-        let extreme = apply_edits(&tone_src, &EditParams {
-            brightness: 1.0,
-            contrast: 1.0,
-            ..Default::default()
-        });
+        let extreme = apply_edits(
+            &tone_src,
+            &EditParams {
+                brightness: 1.0,
+                contrast: 1.0,
+                ..Default::default()
+            },
+        );
         assert_eq!(extreme.get_pixel(1, 0).0, [255, 255, 255]);
 
         // 3. Multi-format (JPEG, PNG, WebP, TIFF) + large image (4000x3000) + fingerprint check
         let dir = tempfile::tempdir().unwrap();
         for ext in ["jpg", "png", "webp", "tiff"] {
             let p = dir.path().join(format!("fmt.{ext}"));
-            RgbImage::from_pixel(16, 12, Rgb([40, 80, 120])).save(&p).unwrap();
+            RgbImage::from_pixel(16, 12, Rgb([40, 80, 120]))
+                .save(&p)
+                .unwrap();
             let fp = compute_source_fingerprint(&p).unwrap();
             assert!(validate_source_fingerprint(&p, &fp).is_ok());
-            let out = export_edited_copy(&p, dir.path(), &EditParams { saturation: 0.3, ..Default::default() }, 90).unwrap();
+            let out = export_edited_copy(
+                &p,
+                dir.path(),
+                &EditParams {
+                    saturation: 0.3,
+                    ..Default::default()
+                },
+                90,
+            )
+            .unwrap();
             assert!(out.exists());
         }
 
         // Fingerprint mismatch when source file is replaced
         let target = dir.path().join("replace.png");
-        RgbImage::from_pixel(8, 8, Rgb([1, 2, 3])).save(&target).unwrap();
+        RgbImage::from_pixel(8, 8, Rgb([1, 2, 3]))
+            .save(&target)
+            .unwrap();
         let fp_before = compute_source_fingerprint(&target).unwrap();
-        RgbImage::from_pixel(8, 8, Rgb([200, 100, 50])).save(&target).unwrap();
+        RgbImage::from_pixel(8, 8, Rgb([200, 100, 50]))
+            .save(&target)
+            .unwrap();
         assert!(validate_source_fingerprint(&target, &fp_before).is_err());
 
         // Large image (4000x3000) preview & export
         let large_src = dir.path().join("large_4k.jpg");
-        RgbImage::from_pixel(4000, 3000, Rgb([90, 110, 130])).save(&large_src).unwrap();
-        let prev = render_edit_preview(&large_src, dir.path(), "large1", &EditParams { auto_contrast: true, ..Default::default() }).unwrap();
+        RgbImage::from_pixel(4000, 3000, Rgb([90, 110, 130]))
+            .save(&large_src)
+            .unwrap();
+        let prev = render_edit_preview(
+            &large_src,
+            dir.path(),
+            "large1",
+            &EditParams {
+                auto_contrast: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let (pw, ph) = image::image_dimensions(&prev).unwrap();
         assert!(pw <= 1400 && ph <= 1400);
     }

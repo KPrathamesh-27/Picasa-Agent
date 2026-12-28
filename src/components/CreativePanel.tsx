@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { isTauriRuntime, tauriApi } from '../lib/tauri';
 import type { SelectionDescriptorPayload } from '../lib/pagedWindow';
 import type { CollageOptions } from '../types';
+import { EmptyState } from './EmptyState';
 
 export function CreativePanel({
   selection,
@@ -104,106 +105,134 @@ export function CreativePanel({
   };
 
   return (
-    <section
-      className="panel-card"
-      style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', flex: 1, minHeight: 0 }}
-    >
-      <div>
-        <h3 style={{ margin: '0 0 6px' }}>Collage Maker ({selectionLabel || '0 selected'})</h3>
-        <div className="toolbar" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <select value={layout} onChange={(e) => setLayout(e.target.value as CollageOptions['layout'])}>
-            <option value="grid">Grid</option>
-            <option value="mosaic">Mosaic</option>
-            <option value="pile">Picture Pile</option>
-          </select>
-          <select value={paper} onChange={(e) => setPaper(e.target.value as CollageOptions['paper'])}>
-            <option value="letter">Letter</option>
-            <option value="a4">A4</option>
-            <option value="square">Square</option>
-            <option value="wide16x9">16:9 Widescreen</option>
-          </select>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <input type="checkbox" checked={landscape} onChange={(e) => setLandscape(e.target.checked)} />
-            Landscape
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <input type="checkbox" checked={shadow} onChange={(e) => setShadow(e.target.checked)} />
-            Shadow
-          </label>
-          <label>
-            Spacing {spacing}px
-            <input type="range" min={0} max={40} value={spacing} onChange={(e) => setSpacing(Number(e.target.value))} />
-          </label>
-          <label>
-            Border {border}px
-            <input type="range" min={0} max={24} value={border} onChange={(e) => setBorder(Number(e.target.value))} />
-          </label>
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-          <button type="button" className="mini" disabled={busy} onClick={() => void previewCollage()}>
-            Render Preview
-          </button>
-          <button type="button" className="mini" disabled={busy} onClick={() => void exportCollage('jpg')}>
-            Export JPEG
-          </button>
-          <button type="button" className="mini secondary" disabled={busy} onClick={() => void exportCollage('png')}>
-            Export PNG
-          </button>
-        </div>
-        {previewPath && (
-          <div style={{ marginTop: 12 }}>
-            <img
-              src={convertFileSrc(previewPath.split('?')[0]) + '?' + previewPath.split('?')[1]}
-              alt="Collage preview"
-              style={{ maxWidth: '100%', maxHeight: 420, borderRadius: 8, border: '1px solid var(--border)' }}
-            />
+    <div className="v25-creative-studio">
+      <div className="v25-creative-controls">
+        <section className="v25-panel-section">
+          <div className="v25-section-title">Collage Builder</div>
+          <div className="v25-section-sub tabular-nums">
+            {hasSelection ? selectionLabel : 'No photos selected (select 1–16 in gallery)'}
           </div>
-        )}
-      </div>
 
-      <hr style={{ border: 'none', borderTop: '1px solid var(--border)' }} />
+          <div className="v25-field-row">
+            <label htmlFor="collage-layout">Layout</label>
+            <select
+              id="collage-layout"
+              value={layout}
+              onChange={(e) => setLayout(e.target.value as CollageOptions['layout'])}
+            >
+              <option value="grid">Grid</option>
+              <option value="mosaic">Mosaic</option>
+              <option value="pile">Picture Pile</option>
+            </select>
+          </div>
 
-      <div>
-        <h3 style={{ margin: '0 0 6px' }}>Standalone HTML Gallery Exporter</h3>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="v25-field-row">
+            <label htmlFor="collage-paper">Paper</label>
+            <select
+              id="collage-paper"
+              value={paper}
+              onChange={(e) => setPaper(e.target.value as CollageOptions['paper'])}
+            >
+              <option value="letter">Letter (1800×1400)</option>
+              <option value="a4">A4 (1860×1315)</option>
+              <option value="square">Square (1600×1600)</option>
+              <option value="wide16x9">16:9 (1920×1080)</option>
+            </select>
+          </div>
+
+          <div className="v25-check-row">
+            <label>
+              <input type="checkbox" checked={landscape} onChange={(e) => setLandscape(e.target.checked)} />
+              Landscape
+            </label>
+            <label>
+              <input type="checkbox" checked={shadow} onChange={(e) => setShadow(e.target.checked)} />
+              Drop shadow
+            </label>
+          </div>
+
+          <div className="v25-slider-row">
+            <span>Spacing</span>
+            <span className="tabular-nums">{spacing}px</span>
+          </div>
+          <input type="range" min={0} max={40} value={spacing} onChange={(e) => setSpacing(Number(e.target.value))} />
+
+          <div className="v25-slider-row">
+            <span>Border</span>
+            <span className="tabular-nums">{border}px</span>
+          </div>
+          <input type="range" min={0} max={24} value={border} onChange={(e) => setBorder(Number(e.target.value))} />
+
+          <div className="v25-btn-row">
+            <button type="button" className="mini" disabled={busy} onClick={() => void previewCollage()}>
+              {busy ? 'Rendering…' : 'Render Preview'}
+            </button>
+            <button type="button" className="mini secondary" disabled={busy} onClick={() => void exportCollage('jpg')}>
+              Export JPEG
+            </button>
+            <button type="button" className="mini secondary" disabled={busy} onClick={() => void exportCollage('png')}>
+              Export PNG
+            </button>
+          </div>
+        </section>
+
+        <section className="v25-panel-section">
+          <div className="v25-section-title">HTML Gallery</div>
+          <div className="v25-section-sub">Offline self-contained webpage with resized copies.</div>
           <input
             type="text"
             className="search-input"
+            style={{ width: '100%' }}
             value={galleryTitle}
             onChange={(e) => setGalleryTitle(e.target.value)}
             placeholder="Gallery title"
           />
-          <button type="button" className="mini" disabled={busy} onClick={() => void exportHtml()}>
-            Export HTML Gallery…
-          </button>
-          {busy && (
-            <button
-              type="button"
-              className="mini danger"
-              onClick={() => void tauriApi.cancelIntelligenceTask('creative_export')}
-            >
-              Cancel Export
+          <div className="v25-btn-row">
+            <button type="button" className="mini" disabled={busy} onClick={() => void exportHtml()}>
+              Export HTML Gallery…
             </button>
-          )}
-        </div>
+            {busy && (
+              <button
+                type="button"
+                className="mini danger"
+                onClick={() => void tauriApi.cancelIntelligenceTask('creative_export')}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        </section>
+
+        <section className="v25-panel-section">
+          <div className="v25-section-title">Share &amp; Email Draft</div>
+          <div className="v25-section-sub">Exports 1600px JPEG copies and opens a draft (never auto-sends).</div>
+          <div className="v25-btn-row">
+            <button type="button" className="mini" disabled={busy} onClick={() => void exportShare(false)}>
+              Export Resized…
+            </button>
+            <button type="button" className="mini secondary" disabled={busy} onClick={() => void exportShare(true)}>
+              + Email Draft…
+            </button>
+          </div>
+        </section>
       </div>
 
-      <hr style={{ border: 'none', borderTop: '1px solid var(--border)' }} />
-
-      <div>
-        <h3 style={{ margin: '0 0 6px' }}>OS Share &amp; Email Draft</h3>
-        <p className="muted" style={{ margin: '0 0 8px', fontSize: 12 }}>
-          Resizes selected photos to 1600px JPEG copies in a folder and optionally opens a mail draft (never auto-sends).
-        </p>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="mini" disabled={busy} onClick={() => void exportShare(false)}>
-            Export Resized for Share…
-          </button>
-          <button type="button" className="mini secondary" disabled={busy} onClick={() => void exportShare(true)}>
-            Export + Email Draft…
-          </button>
-        </div>
+      <div className="v25-creative-canvas">
+        {previewPath ? (
+          <img
+            src={convertFileSrc(previewPath.split('?')[0]) + '?' + previewPath.split('?')[1]}
+            alt="Collage preview"
+            className="v25-preview-img"
+          />
+        ) : (
+          <EmptyState
+            title="Live Collage Preview"
+            description="Select 1 to 16 photos in the gallery, choose a layout, and click Render Preview."
+            actionLabel={hasSelection ? 'Render Preview' : undefined}
+            onAction={hasSelection ? () => void previewCollage() : undefined}
+          />
+        )}
       </div>
-    </section>
+    </div>
   );
 }

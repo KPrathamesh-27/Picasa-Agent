@@ -9,6 +9,8 @@ import { isTauriRuntime, tauriApi } from './lib/tauri';
 import { PhotoViewer } from './components/PhotoViewer';
 import { BackupManager } from './components/BackupManager';
 import { CreativePanel } from './components/CreativePanel';
+import { EmptyState } from './components/EmptyState';
+import { StatusBar } from './components/StatusBar';
 import { OrganiserPanel } from './components/OrganiserPanel';
 import { DuplicatesView, PeopleView } from './components/IntelligencePanel';
 import { ProcessesView, computeEtaLabel } from './components/ProcessesView';
@@ -671,9 +673,28 @@ function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
       if (e.key === '/') {
         e.preventDefault();
         searchRef.current?.focus();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if (media.length > 0) {
+          e.preventDefault();
+          setSelection(selectAllMatching());
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+        if (focusedIndex !== null && media[focusedIndex]) {
+          e.preventDefault();
+          setViewerIndex(focusedIndex);
+        }
         return;
       }
       if (e.key === 'Escape') {
@@ -1226,6 +1247,12 @@ function App() {
                 >
                   <span>Create &amp; Export</span>
                 </button>
+                <div className="v25-planned-group" aria-label="Planned V3 Destinations">
+                  <div className="v25-planned-label">PLANNED (V3)</div>
+                  <div className="v25-planned-item"><span>All Files</span><span className="v25-planned-badge">V3</span></div>
+                  <div className="v25-planned-item"><span>Audio &amp; Archives</span><span className="v25-planned-badge">V3</span></div>
+                  <div className="v25-planned-item"><span>Storage Insights</span><span className="v25-planned-badge">V3</span></div>
+                </div>
               </nav>
             )}
 
@@ -1824,10 +1851,36 @@ function App() {
                 onToggleFavourite={(id, next) => void toggleFavourite(id, next)}
               />
             ) : (
-              <div className="empty">No photos match this view. Source files are never changed.</div>
+              <EmptyState
+                title={aiSearchMode && search.trim() ? 'No semantic matches found' : 'No photos match this view'}
+                description={
+                  aiSearchMode && search.trim()
+                    ? 'If your library was indexed before embeddings were enabled, run Classify Photos (GPU) in Intelligence to generate CLIP vectors.'
+                    : 'Adjust your search or filter criteria, or add a folder to index more media. Source files are never changed.'
+                }
+                actionLabel={search || filterPill !== 'all' ? 'Clear Filters' : undefined}
+                onAction={
+                  search || filterPill !== 'all'
+                    ? () => {
+                        setSearch('');
+                        setFilterPill('all');
+                        setSelectedTag(null);
+                      }
+                    : undefined
+                }
+              />
             )}
           </>
         )}
+        <StatusBar
+          totalCount={roots.reduce((sum, r) => sum + r.file_count, 0)}
+          visibleCount={media.length}
+          activeTitle={activeTitle}
+          selectionLabel={hasAnySelection(selection) ? formatSelectionLabel(selection) : null}
+          activeTaskCount={activeTaskCount}
+          onOpenProcesses={() => selectNav('processes')}
+          aiSearchMode={aiSearchMode}
+        />
       </section>
 
       {contextMenu && (

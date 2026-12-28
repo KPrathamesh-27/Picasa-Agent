@@ -68,13 +68,7 @@ fn external_move_rename_identity_safety_and_duplicate_content() {
 
     let all = cat.media().unwrap();
     assert_eq!(all.len(), 5);
-    let id_of = |name: &str| {
-        all.iter()
-            .find(|m| m.filename == name)
-            .unwrap()
-            .id
-            .clone()
-    };
+    let id_of = |name: &str| all.iter().find(|m| m.filename == name).unwrap().id.clone();
     let u1_id = id_of("u1.jpg");
     let d1_id = id_of("dup1.jpg");
     let d2_id = id_of("dup2.jpg");
@@ -118,7 +112,12 @@ fn external_move_rename_identity_safety_and_duplicate_content() {
     let after = cat.media().unwrap();
     let u3_rec = after.iter().find(|m| m.filename == "u3.jpg").unwrap();
     assert_ne!(u3_rec.id, u1_id);
-    assert!(cat.media_detail(&u3_rec.id).unwrap().unwrap().album_ids.is_empty());
+    assert!(cat
+        .media_detail(&u3_rec.id)
+        .unwrap()
+        .unwrap()
+        .album_ids
+        .is_empty());
     assert!(cat.get_media_edit(&u3_rec.id).unwrap().is_none());
 
     // Verify Case B: dup2.jpg was NOT stolen or deleted; Album2 still owns dup2.jpg
@@ -128,9 +127,17 @@ fn external_move_rename_identity_safety_and_duplicate_content() {
     assert!(cat.media_detail(&d1_id).unwrap().is_none());
 
     // Verify Case C: modified-content file was NOT reattached to h1_id
-    let h1_new = after.iter().find(|m| m.filename == "renamed_mod.jpg").unwrap();
+    let h1_new = after
+        .iter()
+        .find(|m| m.filename == "renamed_mod.jpg")
+        .unwrap();
     assert_ne!(h1_new.id, h1_id);
-    assert!(cat.media_detail(&h1_new.id).unwrap().unwrap().album_ids.is_empty());
+    assert!(cat
+        .media_detail(&h1_new.id)
+        .unwrap()
+        .unwrap()
+        .album_ids
+        .is_empty());
     assert!(cat.get_media_edit(&h1_new.id).unwrap().is_none());
 
     assert_eq!(cat.integrity_check().unwrap(), "ok");
@@ -176,16 +183,23 @@ fn real_windows_watcher_burst_and_reconciliation_parity() {
 
     // Allow ReadDirectoryChangesW to deliver events
     std::thread::sleep(Duration::from_millis(500));
-    assert!(events.load(Ordering::Relaxed) > 0, "expected real NTFS watcher events");
+    assert!(
+        events.load(Ordering::Relaxed) > 0,
+        "expected real NTFS watcher events"
+    );
 
     let mut cat = Catalogue::open(&dir.path().join("cat.sqlite")).unwrap();
     sync_root(&mut cat, &root);
 
     // Independent filesystem inventory count vs SQLite inventory count
     let mut fs_count = 0usize;
-    let (_, cancelled) =
-        discover_with_options(&root, &DiscoveryOptions::default(), || true, |_| fs_count += 1)
-            .unwrap();
+    let (_, cancelled) = discover_with_options(
+        &root,
+        &DiscoveryOptions::default(),
+        || true,
+        |_| fs_count += 1,
+    )
+    .unwrap();
     assert!(!cancelled);
     assert_eq!(cat.media().unwrap().len(), fs_count);
     assert_eq!(cat.roots().unwrap()[0].file_count as usize, fs_count);
@@ -207,7 +221,8 @@ fn root_relocation_preserves_single_root_id_across_rescans_and_restarts() {
     let orig_root_id = cat.roots().unwrap()[0].id.clone();
     let orig_media_id = cat.media().unwrap()[0].id.clone();
     let album = cat.create_album("KeepMe").unwrap();
-    cat.add_to_album(&album.id, &[orig_media_id.clone()]).unwrap();
+    cat.add_to_album(&album.id, &[orig_media_id.clone()])
+        .unwrap();
     cat.upsert_media_edit(&orig_media_id, 1, "fp", "{\"contrast\":0.3}")
         .unwrap();
     cat.set_root_watch_enabled(&orig_root_id, false).unwrap();
@@ -233,7 +248,10 @@ fn root_relocation_preserves_single_root_id_across_rescans_and_restarts() {
     assert_eq!(media.len(), 1);
     assert_eq!(media[0].id, orig_media_id);
     assert_eq!(
-        cat2.media_detail(&orig_media_id).unwrap().unwrap().album_ids,
+        cat2.media_detail(&orig_media_id)
+            .unwrap()
+            .unwrap()
+            .album_ids,
         vec![album.id]
     );
     assert!(cat2.get_media_edit(&orig_media_id).unwrap().is_some());

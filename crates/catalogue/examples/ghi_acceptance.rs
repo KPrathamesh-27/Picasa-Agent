@@ -59,7 +59,9 @@ fn current_rss_mb() -> f64 {
             ])
             .output()
         {
-            let s = String::from_utf8_lossy(&out.stdout).trim().replace(',', ".");
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .replace(',', ".");
             if let Ok(v) = s.parse::<f64>() {
                 return v;
             }
@@ -79,9 +81,14 @@ fn main() {
     write_exif_rotated_jpeg(&exif_jpg);
     src_imgs.push(exif_jpg.clone());
 
-    for (i, rgb) in [(30, 160, 220), (240, 180, 40), (40, 180, 70), (180, 60, 180)]
-        .into_iter()
-        .enumerate()
+    for (i, rgb) in [
+        (30, 160, 220),
+        (240, 180, 40),
+        (40, 180, 70),
+        (180, 60, 180),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let p = root.join(format!("sample_{i}.jpg"));
         RgbImage::from_pixel(320, 240, Rgb([rgb.0, rgb.1, rgb.2]))
@@ -92,7 +99,11 @@ fn main() {
 
     let orig_exif_sha = sha256_file(&exif_jpg).unwrap();
     let g_out = dir.path().join("collages");
-    for layout in [CollageLayout::Grid, CollageLayout::Mosaic, CollageLayout::Pile] {
+    for layout in [
+        CollageLayout::Grid,
+        CollageLayout::Mosaic,
+        CollageLayout::Pile,
+    ] {
         for paper in [
             CollagePaper::Letter,
             CollagePaper::A4,
@@ -127,7 +138,15 @@ fn main() {
         })
         .collect();
     let t_gal = Instant::now();
-    let gal_res = export_html_gallery(&gal_items, &gal_dir, "Offline Test", 1600, || true, |_, _| {}).unwrap();
+    let gal_res = export_html_gallery(
+        &gal_items,
+        &gal_dir,
+        "Offline Test",
+        1600,
+        || true,
+        |_, _| {},
+    )
+    .unwrap();
     println!(
         "[G-HTML] exported={} time={:.1}ms cancelled={}",
         gal_res.exported_count,
@@ -140,7 +159,11 @@ fn main() {
     assert!(!html_body.contains("http://") && !html_body.contains("https://"));
     assert!(moved_gal.join("media/photo_0001.jpg").exists());
     assert!(moved_gal.join("thumbs/photo_0001.jpg").exists());
-    assert_eq!(sha256_file(&exif_jpg).unwrap(), orig_exif_sha, "original media modified!");
+    assert_eq!(
+        sha256_file(&exif_jpg).unwrap(),
+        orig_exif_sha,
+        "original media modified!"
+    );
 
     // ---------------- H: Import & Share Export ----------------
     let import_src = dir.path().join("import_source");
@@ -151,13 +174,31 @@ fn main() {
     }
     // Add duplicate + video stub
     fs::copy(&src_imgs[0], import_src.join("cam_dup.jpg")).unwrap();
-    fs::write(import_src.join("clip.mp4"), b"fake-mp4-container-bytes-for-import").unwrap();
+    fs::write(
+        import_src.join("clip.mp4"),
+        b"fake-mp4-container-bytes-for-import",
+    )
+    .unwrap();
 
     let t_imp = Instant::now();
-    let rep1 = import_from_folder(&import_src, &import_dst, &HashSet::new(), || true, |_, _| {}).unwrap();
+    let rep1 = import_from_folder(
+        &import_src,
+        &import_dst,
+        &HashSet::new(),
+        || true,
+        |_, _| {},
+    )
+    .unwrap();
     let imp_ms = t_imp.elapsed().as_secs_f64() * 1000.0;
     // Simulate interrupted manifest: repeat WITHOUT adding existing_hashes (tests dest_dir scan idempotency)
-    let rep2 = import_from_folder(&import_src, &import_dst, &HashSet::new(), || true, |_, _| {}).unwrap();
+    let rep2 = import_from_folder(
+        &import_src,
+        &import_dst,
+        &HashSet::new(),
+        || true,
+        |_, _| {},
+    )
+    .unwrap();
     println!(
         "[H-Import] run1(imported={}, skipped_dup={}, time={:.1}ms) run2_repeat(imported={}, skipped_dup={})",
         rep1.imported_count, rep1.skipped_duplicates, imp_ms, rep2.imported_count, rep2.skipped_duplicates
@@ -173,7 +214,10 @@ fn main() {
 
     // ---------------- I: Real CLIP Semantic Search & Smart Albums ----------------
     let clip_dir = PathBuf::from("models/clip_vit_b32");
-    assert!(clip_models_present(&clip_dir), "CLIP models missing in models/clip_vit_b32");
+    assert!(
+        clip_models_present(&clip_dir),
+        "CLIP models missing in models/clip_vit_b32"
+    );
     let mut tagger = ClipTagger::load(&clip_dir).unwrap();
     let mut budget = VramBudget::detect(PowerProfile::Turbo);
 
@@ -184,7 +228,9 @@ fn main() {
     let beach = root.join("ocean_sky.jpg");
     let dark_doc = root.join("text_page.jpg");
     let green_forest = root.join("forest.jpg");
-    RgbImage::from_pixel(224, 224, Rgb([40, 150, 235])).save(&beach).unwrap();
+    RgbImage::from_pixel(224, 224, Rgb([40, 150, 235]))
+        .save(&beach)
+        .unwrap();
     let mut doc_img = RgbImage::from_pixel(224, 224, Rgb([245, 245, 245]));
     for y in (20..200).step_by(12) {
         for x in 20..180 {
@@ -192,7 +238,9 @@ fn main() {
         }
     }
     doc_img.save(&dark_doc).unwrap();
-    RgbImage::from_pixel(224, 224, Rgb([30, 140, 45])).save(&green_forest).unwrap();
+    RgbImage::from_pixel(224, 224, Rgb([30, 140, 45]))
+        .save(&green_forest)
+        .unwrap();
 
     let files = vec![beach.clone(), dark_doc.clone(), green_forest.clone()];
     let scanned: Vec<ScannedMedia> = files
@@ -217,14 +265,17 @@ fn main() {
         .map(|p| image::open(p).unwrap().into_rgb8())
         .collect();
     let t_clip = Instant::now();
-    let preds = tagger.classify_batch_with_embeddings(&rgbs, &mut budget).unwrap();
+    let preds = tagger
+        .classify_batch_with_embeddings(&rgbs, &mut budget)
+        .unwrap();
     let clip_ms = t_clip.elapsed().as_secs_f64() * 1000.0;
     let emb_rows: Vec<(String, Vec<f32>)> = scanned
         .iter()
         .zip(preds.iter())
         .map(|(s, (_, emb))| (s.id.to_string(), emb.clone()))
         .collect();
-    cat.upsert_media_embeddings("clip-vit-b32", &emb_rows).unwrap();
+    cat.upsert_media_embeddings("clip-vit-b32", &emb_rows)
+        .unwrap();
 
     // Smart Album test
     let sa = cat
@@ -241,14 +292,22 @@ fn main() {
     // Reopen SQLite (restart check) and run relevant & irrelevant semantic queries
     let cat2 = Catalogue::open(&db_path).unwrap();
     let t_q1 = Instant::now();
-    let q_doc = encode_clip_query_text(&clip_dir, "a black and white document page with text lines").unwrap();
-    let hits_doc = cat2.semantic_search("clip-vit-b32", &q_doc, 10, 0.15).unwrap();
+    let q_doc =
+        encode_clip_query_text(&clip_dir, "a black and white document page with text lines")
+            .unwrap();
+    let hits_doc = cat2
+        .semantic_search("clip-vit-b32", &q_doc, 10, 0.15)
+        .unwrap();
     let q1_ms = t_q1.elapsed().as_secs_f64() * 1000.0;
 
     let q_irrel = encode_clip_query_text(&clip_dir, "astronaut riding a dinosaur on mars").unwrap();
-    let hits_irrel = cat2.semantic_search("clip-vit-b32", &q_irrel, 10, 0.25).unwrap();
+    let hits_irrel = cat2
+        .semantic_search("clip-vit-b32", &q_irrel, 10, 0.25)
+        .unwrap();
 
-    let wrong_model = cat2.semantic_search("other-model-v2", &q_doc, 10, 0.0).unwrap();
+    let wrong_model = cat2
+        .semantic_search("other-model-v2", &q_doc, 10, 0.0)
+        .unwrap();
     let smart_albums = cat2.list_smart_albums().unwrap();
     assert_eq!(smart_albums[0].id, sa.id);
     assert!(wrong_model.is_empty(), "model consistency filter failed");

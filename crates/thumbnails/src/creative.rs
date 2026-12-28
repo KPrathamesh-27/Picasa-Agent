@@ -196,28 +196,72 @@ pub fn render_collage(
                 let r = (idx as u32) / cols;
                 let x = sp + c * (cell_w + sp);
                 let y = sp + r * (cell_h + sp);
-                let tile = center_crop_fill(img, cell_w.saturating_sub(border * 2), cell_h.saturating_sub(border * 2));
-                paste_framed(&mut canvas, &tile, (x + border) as i32, (y + border) as i32, border, opts.shadow);
+                let tile = center_crop_fill(
+                    img,
+                    cell_w.saturating_sub(border * 2),
+                    cell_h.saturating_sub(border * 2),
+                );
+                paste_framed(
+                    &mut canvas,
+                    &tile,
+                    (x + border) as i32,
+                    (y + border) as i32,
+                    border,
+                    opts.shadow,
+                );
             }
         }
         CollageLayout::Mosaic => {
             // Hero left tile + stacked right tiles
             if n == 1 {
-                let tile = center_crop_fill(&imgs[0], cw.saturating_sub(sp * 2), ch.saturating_sub(sp * 2));
-                paste_framed(&mut canvas, &tile, sp as i32, sp as i32, border, opts.shadow);
+                let tile = center_crop_fill(
+                    &imgs[0],
+                    cw.saturating_sub(sp * 2),
+                    ch.saturating_sub(sp * 2),
+                );
+                paste_framed(
+                    &mut canvas,
+                    &tile,
+                    sp as i32,
+                    sp as i32,
+                    border,
+                    opts.shadow,
+                );
             } else {
                 let left_w = ((cw as f32) * 0.56) as u32;
                 let right_w = cw.saturating_sub(left_w + sp * 3);
-                let hero = center_crop_fill(&imgs[0], left_w.saturating_sub(border * 2), ch.saturating_sub(sp * 2 + border * 2));
-                paste_framed(&mut canvas, &hero, (sp + border) as i32, (sp + border) as i32, border, opts.shadow);
+                let hero = center_crop_fill(
+                    &imgs[0],
+                    left_w.saturating_sub(border * 2),
+                    ch.saturating_sub(sp * 2 + border * 2),
+                );
+                paste_framed(
+                    &mut canvas,
+                    &hero,
+                    (sp + border) as i32,
+                    (sp + border) as i32,
+                    border,
+                    opts.shadow,
+                );
 
                 let rest = &imgs[1..];
                 let rows = rest.len() as u32;
                 let cell_h = (ch.saturating_sub(sp * (rows + 1)) / rows).max(16);
                 for (i, img) in rest.iter().enumerate() {
                     let y = sp + (i as u32) * (cell_h + sp);
-                    let tile = center_crop_fill(img, right_w.saturating_sub(border * 2), cell_h.saturating_sub(border * 2));
-                    paste_framed(&mut canvas, &tile, (left_w + sp * 2 + border) as i32, (y + border) as i32, border, opts.shadow);
+                    let tile = center_crop_fill(
+                        img,
+                        right_w.saturating_sub(border * 2),
+                        cell_h.saturating_sub(border * 2),
+                    );
+                    paste_framed(
+                        &mut canvas,
+                        &tile,
+                        (left_w + sp * 2 + border) as i32,
+                        (y + border) as i32,
+                        border,
+                        opts.shadow,
+                    );
                 }
             }
         }
@@ -233,12 +277,23 @@ pub fn render_collage(
                 let x = sp + (max_x * fx / 100);
                 let y = sp + (max_y * fy / 100);
                 let tile = center_crop_fill(img, tile_w, tile_h);
-                paste_framed(&mut canvas, &tile, x as i32, y as i32, border.max(4 / scale), opts.shadow);
+                paste_framed(
+                    &mut canvas,
+                    &tile,
+                    x as i32,
+                    y as i32,
+                    border.max(4 / scale),
+                    opts.shadow,
+                );
             }
         }
     }
 
-    let ext = if format_ext.eq_ignore_ascii_case("png") { "png" } else { "jpg" };
+    let ext = if format_ext.eq_ignore_ascii_case("png") {
+        "png"
+    } else {
+        "jpg"
+    };
     let dest = if opts.preview_only {
         out_dir.join(format!("{stem}.{ext}"))
     } else {
@@ -408,13 +463,19 @@ mod tests {
             paths.push(p);
         }
         let p_tiny = dir.path().join("tiny.png");
-        RgbImage::from_pixel(40, 30, Rgb([200, 100, 50])).save(&p_tiny).unwrap();
+        RgbImage::from_pixel(40, 30, Rgb([200, 100, 50]))
+            .save(&p_tiny)
+            .unwrap();
         let filled = center_crop_fill(&image::open(&p_tiny).unwrap().into_rgb8(), 400, 300);
         assert_eq!(filled.dimensions(), (400, 300));
         assert_ne!(filled.get_pixel(399, 299).0, [0, 0, 0]);
 
         let out_dir = dir.path().join("out");
-        for layout in [CollageLayout::Grid, CollageLayout::Mosaic, CollageLayout::Pile] {
+        for layout in [
+            CollageLayout::Grid,
+            CollageLayout::Mosaic,
+            CollageLayout::Pile,
+        ] {
             let opts = CollageOptions {
                 layout,
                 preview_only: false,
@@ -440,7 +501,8 @@ mod tests {
             caption: "Goa <Sunset>".to_owned(),
         }];
         let out = dir.path().join("gallery");
-        let res = export_html_gallery(&items, &out, "Trip & Photos", 1280, || true, |_, _| {}).unwrap();
+        let res =
+            export_html_gallery(&items, &out, "Trip & Photos", 1280, || true, |_, _| {}).unwrap();
         assert!(!res.cancelled);
         assert_eq!(res.exported_count, 1);
         let html = fs::read_to_string(&res.index_html).unwrap();
@@ -449,7 +511,15 @@ mod tests {
         assert!(out.join("media/photo_0001.jpg").exists());
         assert!(out.join("thumbs/photo_0001.jpg").exists());
 
-        let cancelled = export_html_gallery(&items, &dir.path().join("g2"), "X", 1280, || false, |_, _| {}).unwrap();
+        let cancelled = export_html_gallery(
+            &items,
+            &dir.path().join("g2"),
+            "X",
+            1280,
+            || false,
+            |_, _| {},
+        )
+        .unwrap();
         assert!(cancelled.cancelled);
         assert_eq!(cancelled.exported_count, 0);
     }
