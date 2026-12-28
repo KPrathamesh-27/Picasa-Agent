@@ -175,6 +175,64 @@ pub struct ClipTagger {
     category_embeds: Vec<(&'static str, Vec<f32>)>,
 }
 
+pub fn encode_text_prompts(dir: &Path, prompts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+    if prompts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let env = crate::shared_ort_env()?;
+    let mut text =
+        crate::gpu_pipeline::build_cpu_session(env, &dir.join("text_model_quantized.onnx"))?;
+    let (vocab, ranks) = load_bpe_encoder(&dir.join("vocab.json"), &dir.join("merges.txt"))?;
+    let n = prompts.len();
+    let mut flat_ids = Vec::with_capacity(n * CLIP_CONTEXT_LEN);
+    let mut flat_mask = Vec::with_capacity(n * CLIP_CONTEXT_LEN);
+    for prompt in prompts {
+        let (ids, mask) = encode_clip_prompt(prompt, &vocab, &ranks);
+        flat_ids.extend_from_slice(&ids);
+        flat_mask.extend_from_slice(&mask);
+    }
+
+    let ids_tensor = Tensor::from_array(([n, CLIP_CONTEXT_LEN], flat_ids))
+        .map_err(|e| format!("CLIP text input_ids failed: {e}"))?;
+    let mask_tensor = Tensor::from_array(([n, CLIP_CONTEXT_LEN], flat_mask))
+        .map_err(|e| format!("CLIP text attention_mask failed: {e}"))?;
+
+    let has_mask = text.inputs().iter().any(|i| i.name() == "attention_mask");
+    let outputs = if has_mask {
+        text.run(ort::inputs!["input_ids" => ids_tensor, "attention_mask" => mask_tensor])
+    } else {
+        text.run(ort::inputs!["input_ids" => ids_tensor])
+    }
+    .map_err(|e| format!("CLIP text inference failed: {e}"))?;
+
+    let mut text_vecs: Option<Vec<f32>> = None;
+    for (_, val) in outputs.iter() {
+        if let Ok((shape, data)) = val.try_extract_tensor::<f32>() {
+            if shape.len() == 2 && shape[0] as usize == n && shape[1] as usize == 512 {
+                text_vecs = Some(data.to_vec());
+                break;
+            }
+        }
+    }
+    let raw_vecs = text_vecs.ok_or_else(|| "CLIP text_embeds [N, 512] not found".to_owned())?;
+    let mut out = Vec::with_capacity(n);
+    for idx in 0..n {
+        let slice = &raw_vecs[idx * 512..(idx + 1) * 512];
+        out.push(l2_normalize(slice.to_vec()));
+    }
+    Ok(out)
+}
+
+pub fn encode_clip_query_text(dir: &Path, query: &str) -> Result<Vec<f32>, String> {
+    if !clip_models_present(dir) {
+        return Err(format!("Missing CLIP ViT-B/32 files in {}", dir.display()));
+    }
+    encode_text_prompts(dir, &[query])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Empty CLIP text output".to_owned())
+}
+
 impl ClipTagger {
     pub fn load(dir: &Path) -> Result<Self, String> {
         if !clip_models_present(dir) {
@@ -188,52 +246,19 @@ impl ClipTagger {
             ep,
             "loaded CLIP ViT-B/32 vision session"
         );
-        let mut text =
-            crate::gpu_pipeline::build_cpu_session(env, &dir.join("text_model_quantized.onnx"))?;
         let vision_input = vision
             .inputs()
             .first()
             .map(|i| i.name().to_owned())
             .unwrap_or_else(|| "pixel_values".to_owned());
 
-        let (vocab, ranks) = load_bpe_encoder(&dir.join("vocab.json"), &dir.join("merges.txt"))?;
-        let n = CLIP_CATEGORIES.len();
-        let mut flat_ids = Vec::with_capacity(n * CLIP_CONTEXT_LEN);
-        let mut flat_mask = Vec::with_capacity(n * CLIP_CONTEXT_LEN);
-        for (_, prompt) in CLIP_CATEGORIES {
-            let (ids, mask) = encode_clip_prompt(prompt, &vocab, &ranks);
-            flat_ids.extend_from_slice(&ids);
-            flat_mask.extend_from_slice(&mask);
-        }
-
-        let ids_tensor = Tensor::from_array(([n, CLIP_CONTEXT_LEN], flat_ids))
-            .map_err(|e| format!("CLIP text input_ids failed: {e}"))?;
-        let mask_tensor = Tensor::from_array(([n, CLIP_CONTEXT_LEN], flat_mask))
-            .map_err(|e| format!("CLIP text attention_mask failed: {e}"))?;
-
-        let has_mask = text.inputs().iter().any(|i| i.name() == "attention_mask");
-        let outputs = if has_mask {
-            text.run(ort::inputs!["input_ids" => ids_tensor, "attention_mask" => mask_tensor])
-        } else {
-            text.run(ort::inputs!["input_ids" => ids_tensor])
-        }
-        .map_err(|e| format!("CLIP text inference failed: {e}"))?;
-
-        let mut text_vecs: Option<Vec<f32>> = None;
-        for (_, val) in outputs.iter() {
-            if let Ok((shape, data)) = val.try_extract_tensor::<f32>() {
-                if shape.len() == 2 && shape[0] as usize == n && shape[1] as usize == 512 {
-                    text_vecs = Some(data.to_vec());
-                    break;
-                }
-            }
-        }
-        let raw_vecs = text_vecs.ok_or_else(|| "CLIP text_embeds [N, 512] not found".to_owned())?;
-        let mut category_embeds = Vec::with_capacity(n);
-        for (idx, (cat, _)) in CLIP_CATEGORIES.iter().enumerate() {
-            let slice = &raw_vecs[idx * 512..(idx + 1) * 512];
-            category_embeds.push((*cat, l2_normalize(slice.to_vec())));
-        }
+        let prompts: Vec<&str> = CLIP_CATEGORIES.iter().map(|(_, p)| *p).collect();
+        let vecs = encode_text_prompts(dir, &prompts)?;
+        let category_embeds = CLIP_CATEGORIES
+            .iter()
+            .zip(vecs)
+            .map(|((cat, _), v)| (*cat, v))
+            .collect();
 
         Ok(Self {
             vision,
@@ -285,11 +310,11 @@ impl ClipTagger {
         Ok(self.score_embedding(&emb))
     }
 
-    pub fn classify_batch(
+    pub fn classify_batch_with_embeddings(
         &mut self,
         images: &[RgbImage],
         budget: &mut crate::gpu_pipeline::VramBudget,
-    ) -> Result<Vec<ClipPrediction>, String> {
+    ) -> Result<Vec<(ClipPrediction, Vec<f32>)>, String> {
         // DirectML hangs/spills on CLIP ViT-B/32 when B > 1 on 3 GB Pascal GPUs; B=1 runs smoothly at ~27 img/s.
         let orig_bs = budget.batch_size;
         if self.is_directml {
@@ -304,7 +329,25 @@ impl ClipTagger {
         if self.is_directml {
             budget.batch_size = orig_bs;
         }
-        Ok(embs?.iter().map(|e| self.score_embedding(e)).collect())
+        Ok(embs?
+            .into_iter()
+            .map(|e| {
+                let pred = self.score_embedding(&e);
+                (pred, e)
+            })
+            .collect())
+    }
+
+    pub fn classify_batch(
+        &mut self,
+        images: &[RgbImage],
+        budget: &mut crate::gpu_pipeline::VramBudget,
+    ) -> Result<Vec<ClipPrediction>, String> {
+        Ok(self
+            .classify_batch_with_embeddings(images, budget)?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect())
     }
 
     fn score_embedding(&self, emb: &[f32]) -> ClipPrediction {

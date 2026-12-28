@@ -8,6 +8,7 @@ import { formatBytes, formatItemCount, formatMonthHeader } from './library';
 import { isTauriRuntime, tauriApi } from './lib/tauri';
 import { PhotoViewer } from './components/PhotoViewer';
 import { BackupManager } from './components/BackupManager';
+import { CreativePanel } from './components/CreativePanel';
 import { OrganiserPanel } from './components/OrganiserPanel';
 import { DuplicatesView, PeopleView } from './components/IntelligencePanel';
 import { ProcessesView, computeEtaLabel } from './components/ProcessesView';
@@ -22,6 +23,8 @@ import type {
   Media,
   NavView,
   Root,
+  SemanticSearchHit,
+  SmartAlbum,
   SortBy,
   ThemeMode,
   ThumbnailUpdate,
@@ -312,7 +315,13 @@ function Grid({
                         ) : (
                           <div className="no-thumb">{media.mime_type}</div>
                         )}
-                        {media.mime_type.startsWith('video/') && <span className="badge">VIDEO</span>}
+                        {media.mime_type.startsWith('video/') && (
+                          <span className="badge">
+                            {media.duration_ms != null
+                              ? `${Math.floor(media.duration_ms / 60000)}:${String(Math.floor((media.duration_ms % 60000) / 1000)).padStart(2, '0')}`
+                              : 'VIDEO'}
+                          </span>
+                        )}
                         {media.rating > 0 && <span className="rating-badge">{'★'.repeat(media.rating)}</span>}
                         <button
                           type="button"
@@ -361,7 +370,6 @@ function App() {
   const [tags, setTags] = useState<CategoryCount[]>([]);
   const [favCount, setFavCount] = useState(0);
   const [mediaWindow, setMediaWindow] = useState<PagedWindowState>(() => createPagedWindow(0));
-  const media = useMemo(() => flattenWindow(mediaWindow), [mediaWindow]);
   const hasMore = mediaWindow.hasMore;
   const hasPrev = windowStartPage(mediaWindow) > 0;
   const loadingMore = useRef(false);
@@ -375,7 +383,32 @@ function App() {
   const [selectedPerson, setSelectedPerson] = useState<{ id: string; name: string | null } | null>(
     null,
   );
+  const [smartAlbums, setSmartAlbums] = useState<SmartAlbum[]>([]);
+  const [aiSearchMode, setAiSearchMode] = useState(false);
+  const [semanticHits, setSemanticHits] = useState<SemanticSearchHit[] | null>(null);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!aiSearchMode || !search.trim()) {
+      setSemanticHits(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void tauriApi.semanticSearch(search.trim(), 80).then((hits) => {
+        if (active) setSemanticHits(hits);
+      });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [aiSearchMode, search]);
+
+  const media = useMemo(() => {
+    if (aiSearchMode && semanticHits) return semanticHits.map((h) => h.media);
+    return flattenWindow(mediaWindow);
+  }, [mediaWindow, aiSearchMode, semanticHits]);
   const [sortBy, setSortBy] = useState<SortBy>('date_desc');
   const [thumbSize, setThumbSize] = useState(156);
   const [gridColumns, setGridColumns] = useState(5);
@@ -473,6 +506,7 @@ function App() {
       tauriApi.listTags(),
       tauriApi.getFavouritesCount(),
     ]);
+    setSmartAlbums(await tauriApi.listSmartAlbums());
     setRoots(nextRoots);
     setFolders(nextFolders);
     setAlbums(nextAlbums);
@@ -740,6 +774,54 @@ function App() {
     }
   };
 
+  const toggleRootWatch = async (root: Root) => {
+    const next = !(root.watch_enabled ?? true);
+    try {
+      await tauriApi.setRootWatchEnabled(root.id, next);
+      await refreshAll();
+      showNotice(next ? 'Live folder watch enabled.' : 'Live folder watch paused.');
+    } catch (e) {
+      showNotice(`Watch toggle failed: ${String(e)}`);
+    }
+  };
+
+  const relocateRoot = async (root: Root) => {
+    if (!isTauriRuntime()) return;
+    const picked = await open({ directory: true, multiple: false, title: 'Select relocated folder' });
+    if (!picked || typeof picked !== 'string') return;
+    setBusy(true);
+    try {
+      const moved = await tauriApi.relocateRoot(root.id, picked);
+      await refreshAll();
+      showNotice(`Relocated root (${moved.toLocaleString()} items preserved).`);
+    } catch (e) {
+      showNotice(`Relocate failed: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importFromDrive = async () => {
+    if (!isTauriRuntime()) return;
+    const src = await open({ directory: true, multiple: false, title: 'Select Source Folder / Drive to Import From' });
+    if (!src || typeof src !== 'string') return;
+    const dst = await open({ directory: true, multiple: false, title: 'Select Destination Library Folder' });
+    if (!dst || typeof dst !== 'string') return;
+    setBusy(true);
+    try {
+      const rep = await tauriApi.importFolder(src, dst);
+      if (rep.imported_count > 0) {
+        await tauriApi.addAndScanRoot(dst);
+        await refreshAll();
+      }
+      showNotice(`Imported ${rep.imported_count} file(s), skipped ${rep.skipped_duplicates} duplicate(s).`);
+    } catch (e) {
+      showNotice(`Import failed: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggleAlbumMembership = useCallback(
     async (albumId: string, mediaId: string, add: boolean) => {
       if (add) await tauriApi.addToAlbum(albumId, [mediaId]);
@@ -857,7 +939,9 @@ function App() {
   };
 
   const activeTitle =
-    navView === 'processes'
+    navView === 'create'
+      ? 'Create & Export'
+      : navView === 'processes'
       ? 'Background Processes'
       : navView === 'backup'
       ? 'Backup Manager'
@@ -915,6 +999,7 @@ function App() {
   const activeTaskCount = Object.values(intelTasks).filter((t) => !t.done).length;
 
   const showGridToolbar =
+    navView !== 'create' &&
     navView !== 'processes' &&
     navView !== 'backup' &&
     navView !== 'organiser' &&
@@ -1071,15 +1156,26 @@ function App() {
                           ? 'BACKUP'
                           : 'MANAGED FOLDERS'}
               </span>
-              <button
-                type="button"
-                className="mini"
-                disabled={busy}
-                onClick={() => void addRoot()}
-                title="Add folder to library"
-              >
-                {busy ? `${scanProgress ?? '…'}` : '+ Folder'}
-              </button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={busy}
+                  onClick={() => void addRoot()}
+                  title="Add folder to library"
+                >
+                  {busy ? `${scanProgress ?? '…'}` : '+ Folder'}
+                </button>
+                <button
+                  type="button"
+                  className="mini secondary"
+                  disabled={busy}
+                  onClick={() => void importFromDrive()}
+                  title="Import from folder or removable drive (copies with SHA-256 duplicate check)"
+                >
+                  Import
+                </button>
+              </div>
             </div>
 
             {busy && (
@@ -1122,6 +1218,13 @@ function App() {
                 >
                   <span>Favourites</span>
                   <em>{favCount}</em>
+                </button>
+                <button
+                  type="button"
+                  className={`nav-item ${navView === 'create' ? 'active' : ''}`}
+                  onClick={() => selectNav('create')}
+                >
+                  <span>Create &amp; Export</span>
                 </button>
               </nav>
             )}
@@ -1229,6 +1332,47 @@ function App() {
                     </button>
                   </div>
                 ))}
+                {smartAlbums.length > 0 && (
+                  <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                    <div className="section-head" style={{ marginBottom: 4 }}>
+                      <b>SMART ALBUMS</b>
+                    </div>
+                    {smartAlbums.map((sa) => (
+                      <div key={sa.id} className="album-row">
+                        <button
+                          type="button"
+                          className="nav-item"
+                          onClick={() => {
+                            try {
+                              const q = JSON.parse(sa.query_json) as Record<string, unknown>;
+                              setSearch(typeof q.search === 'string' ? q.search : '');
+                              setSelectedTag(typeof q.tag === 'string' ? q.tag : null);
+                              if (q.min_rating === 5) setFilterPill('five_star');
+                              else if (q.recent_days === 30) setFilterPill('last_30');
+                              else if (q.geotagged_only) setFilterPill('geotagged');
+                              else if (q.hidden_only) setFilterPill('hidden');
+                              else if (q.media_kind === 'image' || q.media_kind === 'video') setFilterPill(q.media_kind);
+                              else setFilterPill('all');
+                              setNavView(q.favourites_only ? 'favourites' : 'all');
+                            } catch {
+                              setNavView('all');
+                            }
+                          }}
+                        >
+                          <span>✦ {sa.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mini danger"
+                          onClick={() => void tauriApi.deleteSmartAlbum(sa.id).then(() => tauriApi.listSmartAlbums().then(setSmartAlbums))}
+                          title="Delete smart album"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
@@ -1316,6 +1460,18 @@ function App() {
                         <button type="button" className="mini" disabled={busy} onClick={() => void rescanRoot(root.path)}>
                           Rescan
                         </button>
+                        <button
+                          type="button"
+                          className={`mini ${(root.watch_enabled ?? true) ? '' : 'secondary'}`}
+                          disabled={busy}
+                          onClick={() => void toggleRootWatch(root)}
+                          title="Toggle live folder watching for this root"
+                        >
+                          {(root.watch_enabled ?? true) ? 'Watch On' : 'Watch Off'}
+                        </button>
+                        <button type="button" className="mini secondary" disabled={busy} onClick={() => void relocateRoot(root)}>
+                          Relocate
+                        </button>
                         <button type="button" className="mini danger" disabled={busy} onClick={() => void removeRoot(root)}>
                           Remove
                         </button>
@@ -1365,10 +1521,31 @@ function App() {
                 className="search-input"
                 type="search"
                 aria-label="Search photos and videos"
-                placeholder="Search… (/)"
+                placeholder={aiSearchMode ? 'AI semantic search (e.g. sunset beach)…' : 'Search filenames, tags, OCR… (/)'}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <button
+                type="button"
+                className={`mini ${aiSearchMode ? '' : 'secondary'}`}
+                onClick={() => setAiSearchMode((v) => !v)}
+                title="Toggle CLIP natural-language semantic search"
+              >
+                {aiSearchMode ? 'AI Search: On' : 'AI Search'}
+              </button>
+              <button
+                type="button"
+                className="mini secondary"
+                onClick={() => {
+                  const label = search.trim() || `${filterPill} media`;
+                  void tauriApi.createSmartAlbum(label, buildQuery(0)).then(() =>
+                    tauriApi.listSmartAlbums().then(setSmartAlbums).then(() => showNotice(`Saved smart album "${label}".`)),
+                  );
+                }}
+                title="Save current search/filter as a Smart Album"
+              >
+                + Smart
+              </button>
               <select
                 id="media-filter"
                 name="media-filter"
@@ -1445,7 +1622,14 @@ function App() {
           )}
         </header>
 
-        {navView === 'processes' ? (
+        {navView === 'create' ? (
+          <CreativePanel
+            selection={buildSelectionDescriptor()}
+            hasSelection={hasAnySelection(selection)}
+            selectionLabel={formatSelectionLabel(selection)}
+            onNotice={showNotice}
+          />
+        ) : navView === 'processes' ? (
           <ProcessesView
             tasks={Object.values(intelTasks)}
             onCancel={(t) => cancelTask(t)}
@@ -1606,6 +1790,9 @@ function App() {
                   onClick={() => void hideSelected(filterPill !== 'hidden')}
                 >
                   {filterPill === 'hidden' ? 'Unhide' : 'Hide'}
+                </button>
+                <button type="button" className="mini" onClick={() => setNavView('create')}>
+                  Collage / Web
                 </button>
                 <button type="button" className="mini" onClick={() => setSelection(emptySelection())}>
                   Clear

@@ -2741,6 +2741,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "image",
+ "notify",
  "photoagent-backup-engine",
  "photoagent-duplicate-detection",
  "photoagent-filesystem",
@@ -2803,6 +2804,7 @@ dependencies = [
 name = "photoagent-filesystem"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
@@ -2871,6 +2873,7 @@ dependencies = [
  "fast_image_resize",
  "image",
  "kamadak-exif",
+ "photoagent-metadata",
  "serde",
  "serde_json",
  "sha2 0.10.9",

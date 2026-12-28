@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "identifier": "com.photoagent.desktop",
   "build": { "frontendDist": "../dist", "devUrl": "http://localhost:1420", "beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build" },
-  "app": { "windows": [{ "title": "PhotoAgent", "width": 1200, "height": 760, "minWidth": 900, "minHeight": 600 }], "security": { "assetProtocol": { "enable": true, "scope": ["$APPDATA/thumbnails/**/*"] }, "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'" } },
+  "app": { "windows": [{ "title": "PhotoAgent", "width": 1200, "height": 760, "minWidth": 900, "minHeight": 600 }], "security": { "assetProtocol": { "enable": true, "scope": ["$APPDATA/thumbnails/**/*"] }, "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'" } },
   "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.ico", "icons/icon.png"], "resources": { "../models": "models" } }
 }

@@ -1,3 +1,6 @@
+pub mod video;
+pub use video::*;
+
 use std::{fs, io::BufReader, path::Path, time::SystemTime};
 #[derive(Debug, Clone)]
 pub struct BasicMetadata {

@@ -13,6 +13,7 @@ export type Media = {
   is_favourite: boolean;
   rating: number;
   is_hidden?: boolean;
+  duration_ms?: number | null;
 };
 
 export type ThumbnailMetrics = {
@@ -49,6 +50,10 @@ export type MediaDetail = {
   aperture_f: number | null;
   shutter_speed: string | null;
   iso: number | null;
+  duration_ms: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  fps: number | null;
   thumbnail_path: string | null;
   is_favourite: boolean;
   rating: number;
@@ -103,6 +108,7 @@ export type Root = {
   path: string;
   file_count: number;
   total_bytes: number;
+  watch_enabled?: boolean;
 };
 
 export type Folder = {
@@ -141,8 +147,46 @@ export type MediaQueryResult = {
 
 export type ThemeMode = 'dark' | 'light';
 
+export type CollageOptions = {
+  layout: 'grid' | 'mosaic' | 'pile';
+  paper: 'letter' | 'a4' | 'square' | 'wide16x9';
+  landscape: boolean;
+  spacing_px: number;
+  border_px: number;
+  background_rgb: [number, number, number];
+  shadow: boolean;
+  preview_only: boolean;
+};
+
+export type SmartAlbum = {
+  id: string;
+  name: string;
+  query_json: string;
+  created_at: number;
+};
+
+export type SemanticSearchHit = {
+  media: Media;
+  score: number;
+};
+
+export type ImportReport = {
+  batch_id: string;
+  imported_count: number;
+  skipped_duplicates: number;
+  failed_count: number;
+  cancelled: boolean;
+};
+
+export type HtmlGalleryResult = {
+  index_html: string;
+  exported_count: number;
+  cancelled: boolean;
+};
+
 export type NavView =
   | 'all'
+  | 'create'
   | 'timeline'
   | 'recent'
   | 'folders'

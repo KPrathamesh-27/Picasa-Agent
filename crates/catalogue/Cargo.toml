@@ -6,6 +6,7 @@ edition.workspace = true
 chrono.workspace = true
 photoagent-backup-engine = { path = "../backup_engine" }
 photoagent-duplicate-detection = { path = "../duplicate_detection" }
+photoagent-filesystem = { path = "../filesystem" }
 photoagent-intelligence = { path = "../intelligence" }
 photoagent-organiser = { path = "../organiser" }
 photoagent-scanner = { path = "../scanner" }
@@ -16,6 +17,6 @@ thiserror.workspace = true
 uuid.workspace = true
 [dev-dependencies]
 image.workspace = true
-photoagent-filesystem = { path = "../filesystem" }
+notify = "7"
 photoagent-thumbnails = { path = "../thumbnails" }
 tempfile = "3"

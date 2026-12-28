@@ -219,6 +219,38 @@ fn get_media_details(media_id: String, state: State<'_, AppState>) -> Result<Med
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Media not found".to_string())?;
 
+    if existing.mime_type.starts_with("video/") {
+        if existing.duration_ms.is_none() || existing.video_codec.is_none() {
+            let vmeta = photoagent_metadata::extract_video_metadata(Path::new(&existing.path));
+            if vmeta.duration_ms.is_some()
+                || vmeta.width.is_some()
+                || vmeta.video_codec.is_some()
+                || vmeta.audio_codec.is_some()
+                || vmeta.fps.is_some()
+                || vmeta.capture_at.is_some()
+            {
+                let db = state.catalogue.lock().map_err(|e| e.to_string())?;
+                let _ = db.update_video_metadata(
+                    &media_id,
+                    vmeta.duration_ms,
+                    vmeta.width,
+                    vmeta.height,
+                    vmeta.video_codec.as_deref(),
+                    vmeta.audio_codec.as_deref(),
+                    vmeta.fps,
+                    vmeta.capture_at,
+                    vmeta.gps_lat,
+                    vmeta.gps_lon,
+                );
+                return db
+                    .media_detail(&media_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "Media not found".to_string());
+            }
+        }
+        return Ok(existing);
+    }
+
     if (existing.camera_make.is_none() && existing.capture_at.is_none())
         || (existing.iso.is_none() && existing.lens_model.is_none())
     {
@@ -392,6 +424,236 @@ fn reset_media_edit(media_id: String, state: State<'_, AppState>) -> Result<(), 
         .map_err(|e| e.to_string())?
         .delete_media_edit(&media_id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn semantic_search_cmd(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<photoagent_catalogue::SemanticSearchHit>, String> {
+    let trimmed = query.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clip_dir = locate_model_dir(
+        "clip_vit_b32",
+        &state.thumb_cache,
+        photoagent_intelligence::clip_tagger::clip_models_present,
+    )
+    .ok_or_else(|| "CLIP ViT-B/32 model not found".to_owned())?;
+    let qvec = tauri::async_runtime::spawn_blocking(move || {
+        photoagent_intelligence::clip_tagger::encode_clip_query_text(&clip_dir, &trimmed)
+    })
+    .await
+    .map_err(|e| format!("Semantic search encode failed: {e}"))??;
+
+    let db = state.read_conn().lock().map_err(|e| e.to_string())?;
+    db.semantic_search("clip-vit-b32", &qvec, limit.unwrap_or(80), 0.18)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_smart_albums_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<photoagent_catalogue::SmartAlbumView>, String> {
+    state
+        .read_conn()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .list_smart_albums()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_smart_album_cmd(
+    name: String,
+    query: photoagent_catalogue::MediaQuery,
+    state: State<'_, AppState>,
+) -> Result<photoagent_catalogue::SmartAlbumView, String> {
+    state
+        .catalogue
+        .lock()
+        .map_err(|e| e.to_string())?
+        .create_smart_album(&name, &query)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_smart_album_cmd(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .catalogue
+        .lock()
+        .map_err(|e| e.to_string())?
+        .delete_smart_album(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_folder_cmd(
+    source_dir: String,
+    dest_dir: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<photoagent_filesystem::ImportReport, String> {
+    let existing = {
+        let db = state.read_conn().lock().map_err(|e| e.to_string())?;
+        db.known_sha256_set().map_err(|e| e.to_string())?
+    };
+    let src = PathBuf::from(&source_dir);
+    let dst = PathBuf::from(&dest_dir);
+    let cancel = intel_cancel_flag(&state.intel_cancels, "creative_export", true);
+    let supervisor = Arc::clone(&state.supervisor);
+    let app_ev = app.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let _task_guard = supervisor.register("creative_export_import", Arc::clone(&cancel))?;
+        photoagent_filesystem::import_from_folder(
+            &src,
+            &dst,
+            &existing,
+            || !cancel.load(Ordering::Relaxed),
+            |done, total| {
+                #[derive(Clone, serde::Serialize)]
+                struct ImportProgress {
+                    done: usize,
+                    total: usize,
+                }
+                let _ = app_ev.emit("import-progress", ImportProgress { done, total });
+            },
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {e}"))??;
+
+    if !report.entries.is_empty() {
+        let manifest_rows: Vec<(String, String, String)> = report
+            .entries
+            .iter()
+            .map(|e| (e.sha256.clone(), e.source_path.clone(), e.dest_path.clone()))
+            .collect();
+        let mut db = state.catalogue.lock().map_err(|e| e.to_string())?;
+        db.record_import_manifest(&report.batch_id, &source_dir, &dest_dir, &manifest_rows)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+async fn export_for_share_cmd(
+    selection: photoagent_catalogue::SelectionDescriptor,
+    dest_dir: String,
+    max_edge: Option<u32>,
+    open_folder: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let items = {
+        let db = state.read_conn().lock().map_err(|e| e.to_string())?;
+        db.resolve_selection_paths(&selection, 50, true)
+            .map_err(|e| e.to_string())?
+    };
+    let paths: Vec<PathBuf> = items.into_iter().map(|(_, p, _)| PathBuf::from(p)).collect();
+    let dir = PathBuf::from(&dest_dir);
+    let edge = max_edge.unwrap_or(1600);
+    let exported = tauri::async_runtime::spawn_blocking(move || {
+        photoagent_thumbnails::prepare_share_export(&paths, &dir, edge)
+            .map(|v| v.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Share export failed: {e}"))??;
+
+    if open_folder.unwrap_or(true) && !exported.is_empty() {
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(dest_dir.trim_start_matches(r"\\?\"))
+                .spawn();
+        }
+    }
+    Ok(exported)
+}
+
+#[tauri::command]
+async fn render_collage_cmd(
+    selection: photoagent_catalogue::SelectionDescriptor,
+    dest_dir: Option<String>,
+    format: Option<String>,
+    options: photoagent_thumbnails::CollageOptions,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let items = {
+        let db = state.read_conn().lock().map_err(|e| e.to_string())?;
+        db.resolve_selection_paths(&selection, 16, true)
+            .map_err(|e| e.to_string())?
+    };
+    let paths: Vec<PathBuf> = items.into_iter().map(|(_, p, _)| PathBuf::from(p)).collect();
+    let out_dir = if options.preview_only {
+        state.app_data_dir.join("edit_previews")
+    } else {
+        PathBuf::from(dest_dir.ok_or_else(|| "Destination folder required".to_owned())?)
+    };
+    let stem = if options.preview_only {
+        "collage_preview"
+    } else {
+        "PhotoAgent_Collage"
+    };
+    let fmt = format.unwrap_or_else(|| "jpg".to_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        photoagent_thumbnails::render_collage(&paths, &out_dir, stem, &fmt, &options)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Collage render failed: {e}"))?
+}
+
+#[tauri::command]
+async fn export_html_gallery_cmd(
+    selection: photoagent_catalogue::SelectionDescriptor,
+    dest_dir: String,
+    title: String,
+    max_edge: Option<u32>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<photoagent_thumbnails::HtmlGalleryResult, String> {
+    let items = {
+        let db = state.read_conn().lock().map_err(|e| e.to_string())?;
+        db.resolve_selection_paths(&selection, 500, true)
+            .map_err(|e| e.to_string())?
+    };
+    let gallery_items: Vec<photoagent_thumbnails::HtmlGalleryItem> = items
+        .into_iter()
+        .map(|(_, p, fname)| photoagent_thumbnails::HtmlGalleryItem {
+            path: PathBuf::from(p),
+            caption: fname,
+        })
+        .collect();
+    let cancel = intel_cancel_flag(&state.intel_cancels, "creative_export", true);
+    let supervisor = Arc::clone(&state.supervisor);
+    let dir = PathBuf::from(dest_dir);
+    let edge = max_edge.unwrap_or(1600);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _task_guard = supervisor.register("creative_export_html", Arc::clone(&cancel))?;
+        photoagent_thumbnails::export_html_gallery(
+            &gallery_items,
+            &dir,
+            &title,
+            edge,
+            || !cancel.load(Ordering::Relaxed),
+            |done, total| {
+                #[derive(Clone, serde::Serialize)]
+                struct CreativeProgress {
+                    done: usize,
+                    total: usize,
+                }
+                let _ = app.emit("creative-progress", CreativeProgress { done, total });
+            },
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("HTML gallery export failed: {e}"))?
 }
 
 #[tauri::command]
@@ -728,6 +990,34 @@ fn open_in_explorer(path: String) -> Result<(), String> {
     {
         std::process::Command::new("explorer.exe")
             .arg(format!("/select,{}", path.trim_start_matches(r"\\?\")))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_with_default_app(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let target = std::fs::canonicalize(&path).map_err(|e| format!("Invalid path: {e}"))?;
+    let roots = state
+        .read_conn()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .roots()
+        .map_err(|e| e.to_string())?;
+    let allowed = roots.iter().any(|r| {
+        std::fs::canonicalize(&r.path)
+            .map(|rp| target.starts_with(&rp))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err("Refusing to open file outside indexed library roots".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        let clean = target.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        std::process::Command::new("explorer.exe")
+            .arg(clean)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -1297,6 +1587,7 @@ fn stream_clip_classify_to_db(
     let mut done = 0usize;
     let mut pending_cls = Vec::with_capacity(500);
     let mut pending_tags = Vec::with_capacity(500);
+    let mut pending_embs: Vec<(String, Vec<f32>)> = Vec::with_capacity(500);
 
     photoagent_intelligence::gpu_pipeline::stream_micro_batches_cancellable(
         &paths,
@@ -1306,9 +1597,9 @@ fn stream_clip_classify_to_db(
         || !cancel_flag.load(Ordering::Acquire),
         |batch| {
             let (idxs, imgs): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
-            match tagger.classify_batch(&imgs, budget) {
+            match tagger.classify_batch_with_embeddings(&imgs, budget) {
                 Ok(preds) => {
-                    for (local_idx, pred) in idxs.into_iter().zip(preds) {
+                    for (local_idx, (pred, emb)) in idxs.into_iter().zip(preds) {
                         let (media_id, _, extra_tag) = &items[local_idx];
                         let mut tags = pred.tags;
                         if let Some(t) = extra_tag {
@@ -1322,6 +1613,7 @@ fn stream_clip_classify_to_db(
                             confidence: pred.confidence,
                         });
                         pending_tags.push((media_id.clone(), tags));
+                        pending_embs.push((media_id.clone(), emb));
                         done += 1;
                     }
                 }
@@ -1338,9 +1630,13 @@ fn stream_clip_classify_to_db(
                     if let Err(e) = db.save_ai_tags_batch(&pending_tags) {
                         tracing::warn!(task = task_id, error = %e, "save_ai_tags_batch failed");
                     }
+                    if let Err(e) = db.upsert_media_embeddings("clip-vit-b32", &pending_embs) {
+                        tracing::warn!(task = task_id, error = %e, "upsert_media_embeddings failed");
+                    }
                 }
                 pending_cls.clear();
                 pending_tags.clear();
+                pending_embs.clear();
             }
             if done == total || last_emit.elapsed() >= Duration::from_millis(200) {
                 last_emit = Instant::now();
@@ -1364,6 +1660,9 @@ fn stream_clip_classify_to_db(
             .map_err(|e| e.to_string())?;
         if let Err(e) = db.save_ai_tags_batch(&pending_tags) {
             tracing::warn!(task = task_id, error = %e, "save_ai_tags_batch failed");
+        }
+        if let Err(e) = db.upsert_media_embeddings("clip-vit-b32", &pending_embs) {
+            tracing::warn!(task = task_id, error = %e, "upsert_media_embeddings failed");
         }
     }
     Ok(done)
@@ -3194,6 +3493,95 @@ fn remove_root(root_id: String, state: State<'_, AppState>) -> Result<(), String
     }
     Ok(())
 }
+
+#[tauri::command]
+fn set_root_watch_enabled(
+    root_id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let root_path = {
+        let mut db = state.catalogue.lock().map_err(|e| e.to_string())?;
+        db.set_root_watch_enabled(&root_id, enabled)
+            .map_err(|e| e.to_string())?;
+        db.roots()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|r| r.id == root_id)
+            .map(|r| PathBuf::from(r.path))
+    };
+    if let Some(p) = root_path {
+        if let Ok(mut wr) = state.watched_roots.lock() {
+            if enabled {
+                if !wr.contains(&p) {
+                    wr.push(p.clone());
+                }
+            } else {
+                wr.retain(|r| r != &p);
+            }
+        }
+        if let Ok(mut w) = state.watcher.lock() {
+            if let Some(ref mut watcher) = *w {
+                if enabled {
+                    let _ = watcher.watch(&p, RecursiveMode::Recursive);
+                } else {
+                    let _ = watcher.unwatch(&p);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn relocate_root_cmd(
+    root_id: String,
+    new_path: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let canon = photoagent_filesystem::canonical_root(Path::new(&new_path))
+        .map_err(|e| format!("Invalid target folder: {e}"))?;
+    if !canon.is_dir() {
+        return Err("Target path is not a directory".to_owned());
+    }
+    state.cancel_scan.store(true, Ordering::Release);
+    state.watcher_paused.store(true, Ordering::Release);
+    let _pause_guard = WatcherPauseGuard(Arc::clone(&state.watcher_paused));
+
+    let (old_path, watch_enabled, count) = {
+        let mut db = state.catalogue.lock().map_err(|e| e.to_string())?;
+        let existing = db
+            .roots()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|r| r.id == root_id)
+            .ok_or_else(|| "Root not found".to_owned())?;
+        let old = PathBuf::from(&existing.path);
+        let moved = db
+            .relocate_root(&root_id, &canon)
+            .map_err(|e| e.to_string())?;
+        (old, existing.watch_enabled, moved)
+    };
+
+    let _ = app.asset_protocol_scope().allow_directory(&canon, true);
+    if let Ok(mut wr) = state.watched_roots.lock() {
+        wr.retain(|r| r != &old_path);
+        if watch_enabled && !wr.contains(&canon) {
+            wr.push(canon.clone());
+        }
+    }
+    if let Ok(mut w) = state.watcher.lock() {
+        if let Some(ref mut watcher) = *w {
+            let _ = watcher.unwatch(&old_path);
+            if watch_enabled {
+                let _ = watcher.watch(&canon, RecursiveMode::Recursive);
+            }
+        }
+    }
+    let _ = app.emit("library-updated", count);
+    Ok(count)
+}
 #[tauri::command]
 async fn add_and_scan_root(
     path: String,
@@ -3478,7 +3866,7 @@ fn repair_thumbnail_cache(
     window: Option<tauri::Window>,
     cancel_flag: &AtomicBool,
 ) -> Result<usize, String> {
-    let ffmpeg_ok = photoagent_thumbnails::is_ffmpeg_available();
+    let ffmpeg_ok = photoagent_thumbnails::is_video_thumbnailer_available();
     let missing: Vec<_> = catalogue
         .lock()
         .map_err(|e| e.to_string())?
@@ -3853,7 +4241,9 @@ fn main() {
                 let _ = scope.allow_directory(data.join("edit_previews"), true);
                 for root in roots {
                     let _ = scope.allow_directory(&root.path, true);
-                    initial_roots.push(PathBuf::from(root.path));
+                    if root.watch_enabled {
+                        initial_roots.push(PathBuf::from(root.path));
+                    }
                 }
             }
             let catalogue_arc = Arc::new(Mutex::new(catalogue));
@@ -3928,7 +4318,29 @@ fn main() {
                 let app_data_cmp =
                     std::fs::canonicalize(&data).unwrap_or_else(|_| data.clone());
                 notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-                    let Ok(event) = res else { return };
+                    let roots_snapshot = wr.lock().map(|g| g.clone()).unwrap_or_default();
+                    let mut dirty = match dr.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    let event = match res {
+                        Ok(ev) => ev,
+                        Err(err) => {
+                            tracing::warn!(task = "watcher", error = %err, "watcher overflow/error; scheduling full reconciliation");
+                            let now = Instant::now();
+                            for root in &roots_snapshot {
+                                dirty.insert(root.clone(), now);
+                            }
+                            return;
+                        }
+                    };
+                    if event.need_rescan() {
+                        let now = Instant::now();
+                        for root in &roots_snapshot {
+                            dirty.insert(root.clone(), now);
+                        }
+                        return;
+                    }
                     let relevant = matches!(
                         event.kind,
                         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
@@ -3936,11 +4348,6 @@ fn main() {
                     if !relevant {
                         return;
                     }
-                    let roots_snapshot = wr.lock().map(|g| g.clone()).unwrap_or_default();
-                    let mut dirty = match dr.lock() {
-                        Ok(g) => g,
-                        Err(_) => return,
-                    };
                     for path in event.paths {
                         if path.starts_with(&app_data_cmp) {
                             continue;
@@ -3968,6 +4375,7 @@ fn main() {
                 let thumb_flag = Arc::clone(&thumb_running);
                 let tp = Arc::clone(&thumb_priority);
                 let wp = Arc::clone(&watcher_paused);
+                let wr_loop = Arc::clone(&watched_roots);
                 std::thread::spawn(move || loop {
                     std::thread::sleep(Duration::from_millis(500));
                     if wp.load(Ordering::Acquire) {
@@ -3989,6 +4397,13 @@ fn main() {
                         due
                     };
                     for root_path in ready {
+                        let still_watched = wr_loop
+                            .lock()
+                            .map(|g| g.contains(&root_path))
+                            .unwrap_or(false);
+                        if !still_watched {
+                            continue;
+                        }
                         let res = scan_on_worker(
                             root_path.to_string_lossy().into_owned(),
                             Arc::clone(&cat),
@@ -4079,6 +4494,7 @@ fn main() {
             add_selection_to_album,
             remove_selection_from_album,
             open_in_explorer,
+            open_with_default_app,
             open_logs_folder,
             plan_backup,
             start_backup,
@@ -4127,6 +4543,8 @@ fn main() {
             add_and_scan_root,
             rescan_root,
             remove_root,
+            set_root_watch_enabled,
+            relocate_root_cmd,
             cancel_scan,
             generate_missing_thumbnails,
             prioritize_thumbnails,
@@ -4140,6 +4558,14 @@ fn main() {
             save_media_edit,
             reset_media_edit,
             export_edited_copy,
+            render_collage_cmd,
+            export_html_gallery_cmd,
+            import_folder_cmd,
+            export_for_share_cmd,
+            semantic_search_cmd,
+            list_smart_albums_cmd,
+            create_smart_album_cmd,
+            delete_smart_album_cmd,
             batch_apply_edit,
             list_edit_revisions_cmd,
             undo_media_edit_cmd,

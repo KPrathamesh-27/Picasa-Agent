@@ -63,11 +63,16 @@ export function PhotoViewer({
   const [dragging, setDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [slideshow, setSlideshow] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setZoomMode('fit');
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setVideoError(null);
+    setPlaybackRate(1);
     if (!item) return;
     // Preload neighbouring media & prioritize missing thumbnails
     const neighbors = [items[index - 1], items[index + 1]].filter(Boolean);
@@ -104,6 +109,12 @@ export function PhotoViewer({
     });
     return () => {
       active = false;
+      const vid = videoRef.current;
+      if (vid) {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      }
     };
   }, [item?.id]);
 
@@ -272,32 +283,60 @@ export function PhotoViewer({
           <button type="button" className="vbtn" onClick={() => setZoom((z) => Math.min(8, +(z + 0.25).toFixed(2)))}>
             +
           </button>
-          <button
-            type="button"
-            className={`vbtn ${zoomMode === 'fit' ? 'active' : ''}`}
-            onClick={() => {
-              setZoomMode('fit');
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-          >
-            Fit
-          </button>
-          <button
-            type="button"
-            className={`vbtn ${zoomMode === 'fill' ? 'active' : ''}`}
-            onClick={applyFill}
-          >
-            Fill
-          </button>
-          <button
-            type="button"
-            className={`vbtn ${zoomMode === 'one_to_one' ? 'active' : ''}`}
-            onClick={applyOneToOne}
-            title="1:1 Pixel Zoom (1)"
-          >
-            1:1
-          </button>
+          {!isVideo ? (
+            <>
+              <button
+                type="button"
+                className={`vbtn ${zoomMode === 'fit' ? 'active' : ''}`}
+                onClick={() => {
+                  setZoomMode('fit');
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+              >
+                Fit
+              </button>
+              <button
+                type="button"
+                className={`vbtn ${zoomMode === 'fill' ? 'active' : ''}`}
+                onClick={applyFill}
+              >
+                Fill
+              </button>
+              <button
+                type="button"
+                className={`vbtn ${zoomMode === 'one_to_one' ? 'active' : ''}`}
+                onClick={applyOneToOne}
+                title="1:1 Pixel Zoom (1)"
+              >
+                1:1
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="vbtn"
+                onClick={() => {
+                  const rates = [0.5, 1, 1.5, 2];
+                  const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
+                  setPlaybackRate(next);
+                  if (videoRef.current) videoRef.current.playbackRate = next;
+                }}
+                title="Cycle playback speed"
+              >
+                {playbackRate}x
+              </button>
+              <button
+                type="button"
+                className="vbtn"
+                onClick={() => void tauriApi.openWithDefaultApp(item.path)}
+                title="Open in default system player"
+              >
+                External Player
+              </button>
+            </>
+          )}
           <button
             type="button"
             className={`vbtn ${slideshow ? 'active' : ''}`}
@@ -373,7 +412,37 @@ export function PhotoViewer({
             </button>
           )}
           {isVideo ? (
-            <video src={fullSrc} controls autoPlay className="viewer-media" />
+            videoError ? (
+              <div className="empty-state" style={{ maxWidth: 420 }}>
+                <p style={{ marginBottom: 8 }}>Playback is not supported in the built-in viewer for this video format.</p>
+                <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>{videoError}</p>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                  <button type="button" className="mini" onClick={() => void tauriApi.openWithDefaultApp(item.path)}>
+                    Open in Default Player
+                  </button>
+                  <button type="button" className="mini secondary" onClick={() => void invoke('open_in_explorer', { path: item.path })}>
+                    Show in Folder
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <video
+                ref={videoRef}
+                key={item.id}
+                src={fullSrc}
+                controls
+                autoPlay
+                playsInline
+                preload="metadata"
+                className="viewer-media"
+                onLoadedMetadata={() => {
+                  if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+                }}
+                onError={() => {
+                  setVideoError(detail?.video_codec ? `Codec: ${detail.video_codec}` : item.mime_type);
+                }}
+              />
+            )
           ) : (
             <img
               src={fullSrc}
@@ -535,6 +604,24 @@ export function PhotoViewer({
                   <dd>{detail?.width && detail?.height ? `${detail.width} × ${detail.height}` : 'Unknown'}</dd>
                   <dt>Format</dt>
                   <dd>{item.mime_type}</dd>
+                  {detail?.duration_ms != null && (
+                    <>
+                      <dt>Duration</dt>
+                      <dd>{`${Math.floor(detail.duration_ms / 60000)}:${String(Math.floor((detail.duration_ms % 60000) / 1000)).padStart(2, '0')}`}</dd>
+                    </>
+                  )}
+                  {detail?.video_codec && (
+                    <>
+                      <dt>Video Codec</dt>
+                      <dd>{detail.video_codec}{detail.fps ? ` · ${detail.fps} fps` : ''}</dd>
+                    </>
+                  )}
+                  {detail?.audio_codec && (
+                    <>
+                      <dt>Audio Codec</dt>
+                      <dd>{detail.audio_codec}</dd>
+                    </>
+                  )}
                   {(detail?.camera_make || detail?.camera_model) && (
                     <>
                       <dt>Camera</dt>

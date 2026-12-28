@@ -24,6 +24,7 @@ pub struct RootView {
     pub path: String,
     pub file_count: i64,
     pub total_bytes: i64,
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +53,7 @@ pub struct MediaView {
     pub is_favourite: bool,
     pub rating: i64,
     pub is_hidden: bool,
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +78,10 @@ pub struct MediaDetail {
     pub aperture_f: Option<f64>,
     pub shutter_speed: Option<String>,
     pub iso: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub fps: Option<f64>,
     pub thumbnail_path: Option<String>,
     pub is_favourite: bool,
     pub rating: i64,
@@ -91,6 +97,20 @@ pub struct GeotaggedPoint {
     pub gps_lat: f64,
     pub gps_lon: f64,
     pub thumbnail_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartAlbumView {
+    pub id: String,
+    pub name: String,
+    pub query_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SemanticSearchHit {
+    pub media: MediaView,
+    pub score: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,7 +170,7 @@ pub struct BackupRunView {
     pub finished_at: Option<i64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MediaQuery {
     pub folder_path: Option<String>,
     pub album_id: Option<String>,
@@ -720,6 +740,75 @@ impl Catalogue {
                  INSERT OR IGNORE INTO schema_migrations VALUES(13);",
             )?;
         }
+        if version < 14 {
+            let cols: std::collections::HashSet<String> = self
+                .conn
+                .prepare("PRAGMA table_info(media_metadata)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            for (col, ddl) in [
+                ("duration_ms", "ALTER TABLE media_metadata ADD COLUMN duration_ms INTEGER;"),
+                ("video_codec", "ALTER TABLE media_metadata ADD COLUMN video_codec TEXT;"),
+                ("audio_codec", "ALTER TABLE media_metadata ADD COLUMN audio_codec TEXT;"),
+                ("fps", "ALTER TABLE media_metadata ADD COLUMN fps REAL;"),
+            ] {
+                if !cols.contains(col) {
+                    self.conn.execute_batch(ddl)?;
+                }
+            }
+            self.conn
+                .execute_batch("INSERT OR IGNORE INTO schema_migrations VALUES(14);")?;
+        }
+        if version < 15 {
+            let has_watch: bool = self
+                .conn
+                .prepare("PRAGMA table_info(roots)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|c| c == "watch_enabled");
+            if !has_watch {
+                self.conn.execute_batch(
+                    "ALTER TABLE roots ADD COLUMN watch_enabled INTEGER NOT NULL DEFAULT 1;",
+                )?;
+            }
+            self.conn
+                .execute_batch("INSERT OR IGNORE INTO schema_migrations VALUES(15);")?;
+        }
+        if version < 16 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS import_manifests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    batch_id TEXT NOT NULL,
+                    source_dir TEXT NOT NULL,
+                    dest_dir TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    source_path TEXT NOT NULL,
+                    dest_path TEXT NOT NULL,
+                    imported_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS ix_import_sha256 ON import_manifests(sha256);
+                 INSERT OR IGNORE INTO schema_migrations VALUES(16);",
+            )?;
+        }
+        if version < 17 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS media_embeddings (
+                    media_id TEXT PRIMARY KEY REFERENCES media_files(id),
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    embedding BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS smart_albums (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    query_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                 );
+                 INSERT OR IGNORE INTO schema_migrations VALUES(17);",
+            )?;
+        }
         Ok(())
     }
 
@@ -731,9 +820,21 @@ impl Catalogue {
             .is_some())
     }
 
+    fn resolve_root_id(conn: &Connection, root_path: &Path) -> String {
+        let p = root_path.to_string_lossy();
+        if let Ok(Some(existing)) = conn
+            .query_row("SELECT id FROM roots WHERE path=?", [p.as_ref()], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+        {
+            return existing;
+        }
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, p.as_bytes()).to_string()
+    }
+
     pub fn add_scan(&mut self, root_path: &Path, media: &[ScannedMedia]) -> Result<(), Error> {
-        let root_id =
-            Uuid::new_v5(&Uuid::NAMESPACE_URL, root_path.to_string_lossy().as_bytes()).to_string();
+        let root_id = Self::resolve_root_id(&self.conn, root_path);
         let now = ts(Some(SystemTime::now())).unwrap_or(0);
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -890,8 +991,7 @@ impl Catalogue {
     }
 
     pub fn ensure_root(&self, root_path: &Path) -> Result<String, Error> {
-        let root_id =
-            Uuid::new_v5(&Uuid::NAMESPACE_URL, root_path.to_string_lossy().as_bytes()).to_string();
+        let root_id = Self::resolve_root_id(&self.conn, root_path);
         let now = ts(Some(SystemTime::now())).unwrap_or(0);
         self.conn.execute(
             "INSERT OR IGNORE INTO roots(id,path,created_at)VALUES(?,?,?)",
@@ -969,26 +1069,72 @@ impl Catalogue {
         root_path: &Path,
         seen_paths: &std::collections::HashSet<String>,
     ) -> Result<(), Error> {
-        let root_id =
-            Uuid::new_v5(&Uuid::NAMESPACE_URL, root_path.to_string_lossy().as_bytes()).to_string();
+        let root_id = Self::resolve_root_id(&self.conn, root_path);
         let tx = self.conn.transaction()?;
-        let mut stale_ids = Vec::new();
+        struct StaleRow {
+            id: String,
+            path: String,
+            filename: String,
+            size_bytes: i64,
+            modified_at: Option<i64>,
+            sha256: Option<String>,
+        }
+        struct SeenCandidate {
+            id: String,
+            path: String,
+            filename: String,
+            modified_at: Option<i64>,
+            is_unassociated: bool,
+        }
+        let mut stale_rows: Vec<StaleRow> = Vec::new();
+        let mut seen_by_size: std::collections::HashMap<i64, Vec<SeenCandidate>> =
+            std::collections::HashMap::new();
         let mut folder_paths = std::collections::BTreeSet::new();
         let mut folder_counts: std::collections::HashMap<String, (i64, i64)> =
             std::collections::HashMap::new();
         folder_paths.insert(root_path.to_string_lossy().into_owned());
         {
-            let mut stmt =
-                tx.prepare("SELECT id, path, size_bytes FROM media_files WHERE root_id=?")?;
+            let mut stmt = tx.prepare(
+                "SELECT m.id,m.path,m.filename,m.size_bytes,m.modified_at,mm.sha256,
+                        (NOT EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM media_edits me WHERE me.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM media_edit_revisions mer WHERE mer.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM face_detections fd WHERE fd.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM classifications cl WHERE cl.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM ocr_text ot WHERE ot.media_id=m.id)
+                         AND NOT EXISTS(SELECT 1 FROM media_flags mf WHERE mf.media_id=m.id AND (mf.is_favourite!=0 OR mf.rating!=0 OR mf.is_hidden!=0))) AS is_unassociated
+                 FROM media_files m
+                 LEFT JOIN media_metadata mm ON mm.media_id=m.id
+                 WHERE m.root_id=?",
+            )?;
             let mut rows = stmt.query([&root_id])?;
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
                 let p: String = r.get(1)?;
-                let sz: i64 = r.get(2)?;
+                let fname: String = r.get(2)?;
+                let sz: i64 = r.get(3)?;
+                let mod_at: Option<i64> = r.get(4)?;
+                let sha: Option<String> = r.get(5)?;
+                let is_unassociated: bool = r.get::<_, i64>(6)? != 0;
                 if !seen_paths.contains(&p) {
-                    stale_ids.push(id);
+                    stale_rows.push(StaleRow {
+                        id,
+                        path: p,
+                        filename: fname,
+                        size_bytes: sz,
+                        modified_at: mod_at,
+                        sha256: sha,
+                    });
                     continue;
                 }
+                seen_by_size.entry(sz).or_default().push(SeenCandidate {
+                    id,
+                    path: p.clone(),
+                    filename: fname,
+                    modified_at: mod_at,
+                    is_unassociated,
+                });
                 let path_buf = Path::new(&p);
                 if let Some(parent) = path_buf.parent() {
                     let entry = folder_counts
@@ -1008,6 +1154,80 @@ impl Catalogue {
                     }
                     cur = dir.parent();
                 }
+            }
+        }
+        let mut stale_sha_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for s in &stale_rows {
+            if let Some(ref sha) = s.sha256 {
+                *stale_sha_counts.entry(sha.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut stale_ids = Vec::new();
+        let mut claimed_candidate_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for s in stale_rows {
+            let mut matched_idx: Option<usize> = None;
+            if let Some(cands) = seen_by_size.get(&s.size_bytes) {
+                if let Some(ref expected_sha) = s.sha256 {
+                    let mut sha_matches: Vec<usize> = Vec::new();
+                    for (idx, c) in cands.iter().enumerate() {
+                        if !c.is_unassociated
+                            || claimed_candidate_ids.contains(&c.id)
+                            || c.path == s.path
+                        {
+                            continue;
+                        }
+                        if let Ok(actual_sha) = photoagent_filesystem::sha256_file(Path::new(&c.path))
+                        {
+                            if &actual_sha == expected_sha {
+                                sha_matches.push(idx);
+                            }
+                        }
+                    }
+                    let stale_dups = stale_sha_counts.get(expected_sha).copied().unwrap_or(0);
+                    if sha_matches.len() == 1 && stale_dups == 1 {
+                        matched_idx = Some(sha_matches[0]);
+                    } else if sha_matches.len() > 1 || (stale_dups > 1 && !sha_matches.is_empty())
+                    {
+                        let fn_matches: Vec<usize> = sha_matches
+                            .into_iter()
+                            .filter(|&idx| cands[idx].filename == s.filename)
+                            .collect();
+                        if fn_matches.len() == 1 {
+                            matched_idx = Some(fn_matches[0]);
+                        }
+                    }
+                } else {
+                    let same_size_mtime_count = cands
+                        .iter()
+                        .filter(|c| c.modified_at == s.modified_at)
+                        .count();
+                    if same_size_mtime_count == 1 {
+                        if let Some((idx, _)) = cands.iter().enumerate().find(|(_, c)| {
+                            c.is_unassociated
+                                && !claimed_candidate_ids.contains(&c.id)
+                                && c.path != s.path
+                                && c.modified_at == s.modified_at
+                                && c.filename == s.filename
+                        }) {
+                            matched_idx = Some(idx);
+                        }
+                    }
+                }
+            }
+            if let Some(idx) = matched_idx {
+                let cand = &seen_by_size.get(&s.size_bytes).unwrap()[idx];
+                claimed_candidate_ids.insert(cand.id.clone());
+                tx.execute("DELETE FROM thumbnails WHERE media_id=?", [&cand.id])?;
+                tx.execute("DELETE FROM media_metadata WHERE media_id=?", [&cand.id])?;
+                tx.execute("DELETE FROM media_files WHERE id=?", [&cand.id])?;
+                tx.execute(
+                    "UPDATE media_files SET path=?, filename=? WHERE id=?",
+                    params![cand.path, cand.filename, s.id],
+                )?;
+            } else {
+                stale_ids.push(s.id);
             }
         }
         tx.execute(
@@ -1041,6 +1261,8 @@ impl Catalogue {
             let mut del_bak = tx.prepare("DELETE FROM backup_items WHERE media_id=?")?;
             let mut del_manifest = tx.prepare("DELETE FROM backup_manifest WHERE media_id=?")?;
             let mut del_flags = tx.prepare("DELETE FROM media_flags WHERE media_id=?")?;
+            let mut del_edit_rev = tx.prepare("DELETE FROM media_edit_revisions WHERE media_id=?")?;
+            let mut del_edit = tx.prepare("DELETE FROM media_edits WHERE media_id=?")?;
             let mut del_file = tx.prepare("DELETE FROM media_files WHERE id=?")?;
             for stale_id in stale_ids {
                 del_thumb.execute([&stale_id])?;
@@ -1057,6 +1279,8 @@ impl Catalogue {
                 del_bak.execute([&stale_id])?;
                 del_manifest.execute([&stale_id])?;
                 del_flags.execute([&stale_id])?;
+                del_edit_rev.execute([&stale_id])?;
+                del_edit.execute([&stale_id])?;
                 del_file.execute([&stale_id])?;
             }
             tx.execute(
@@ -1272,7 +1496,7 @@ impl Catalogue {
 
     pub fn roots(&self) -> Result<Vec<RootView>, Error> {
         let mut s = self.conn.prepare(
-            "SELECT r.id,r.path,COUNT(m.id),COALESCE(SUM(m.size_bytes),0)
+            "SELECT r.id,r.path,COUNT(m.id),COALESCE(SUM(m.size_bytes),0),COALESCE(r.watch_enabled,1)
              FROM roots r LEFT JOIN media_files m ON m.root_id=r.id
              GROUP BY r.id ORDER BY r.path",
         )?;
@@ -1283,10 +1507,290 @@ impl Catalogue {
                     path: r.get(1)?,
                     file_count: r.get(2)?,
                     total_bytes: r.get(3)?,
+                    watch_enabled: r.get::<_, i64>(4)? != 0,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn set_root_watch_enabled(&mut self, root_id: &str, enabled: bool) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE roots SET watch_enabled=? WHERE id=?",
+            params![i64::from(enabled), root_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_media_sha256(&mut self, media_id: &str, sha256: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO media_metadata(media_id,sha256)VALUES(?,?) ON CONFLICT(media_id) DO UPDATE SET sha256=excluded.sha256",
+            params![media_id, sha256],
+        )?;
+        Ok(())
+    }
+
+    pub fn integrity_check(&self) -> Result<String, Error> {
+        self.conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .map_err(Error::from)
+    }
+
+    pub fn known_sha256_set(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut set = std::collections::HashSet::new();
+        for sql in [
+            "SELECT DISTINCT sha256 FROM media_metadata WHERE sha256 IS NOT NULL",
+            "SELECT DISTINCT sha256 FROM import_manifests WHERE sha256 IS NOT NULL",
+        ] {
+            let mut stmt = self.conn.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                set.insert(r.get::<_, String>(0)?);
+            }
+        }
+        Ok(set)
+    }
+
+    pub fn record_import_manifest(
+        &mut self,
+        batch_id: &str,
+        source_dir: &str,
+        dest_dir: &str,
+        entries: &[(String, String, String)],
+    ) -> Result<(), Error> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO import_manifests(batch_id,source_dir,dest_dir,sha256,source_path,dest_path,imported_at)
+                 VALUES(?,?,?,?,?,?,?)",
+            )?;
+            for (sha, src, dst) in entries {
+                stmt.execute(params![batch_id, source_dir, dest_dir, sha, src, dst, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Relocate an indexed root folder to a new path, preserving all media IDs, albums, edits, tags, and flags.
+    pub fn upsert_media_embeddings(
+        &mut self,
+        model: &str,
+        items: &[(String, Vec<f32>)],
+    ) -> Result<(), Error> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO media_embeddings(media_id,model,dim,embedding,updated_at)
+                 VALUES(?,?,?,?,?)
+                 ON CONFLICT(media_id) DO UPDATE SET
+                   model=excluded.model,dim=excluded.dim,embedding=excluded.embedding,updated_at=excluded.updated_at",
+            )?;
+            for (mid, vec) in items {
+                let bytes: Vec<u8> = vec.iter().flat_map(|f| f.to_le_bytes()).collect();
+                stmt.execute(params![mid, model, vec.len() as i64, bytes, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn semantic_search(
+        &self,
+        model: &str,
+        query_vec: &[f32],
+        limit: usize,
+        min_score: f32,
+    ) -> Result<Vec<SemanticSearchHit>, Error> {
+        if query_vec.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,mm.width,mm.height,
+                    COALESCE(m.modified_at,0),m.sort_at,mm.capture_at,t.path,
+                    COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0),COALESCE(mf.is_hidden,0),
+                    mm.duration_ms,me.embedding
+             FROM media_embeddings me
+             JOIN media_files m ON m.id=me.media_id
+             LEFT JOIN media_metadata mm ON mm.media_id=m.id
+             LEFT JOIN thumbnails t ON t.media_id=m.id
+             LEFT JOIN media_flags mf ON mf.media_id=m.id
+             WHERE me.model=? AND me.dim=? AND COALESCE(mf.is_hidden,0)=0",
+        )?;
+        let mut scored: Vec<(f32, MediaView)> = Vec::new();
+        let mut rows = stmt.query(params![model, query_vec.len() as i64])?;
+        while let Some(r) = rows.next()? {
+            let blob: Vec<u8> = r.get(15)?;
+            if blob.len() != query_vec.len() * 4 {
+                continue;
+            }
+            let mut dot = 0.0f32;
+            for (chunk, &q) in blob.chunks_exact(4).zip(query_vec.iter()) {
+                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                dot += val * q;
+            }
+            if dot >= min_score {
+                let mv = MediaView {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    filename: r.get(2)?,
+                    mime_type: r.get(3)?,
+                    size_bytes: r.get(4)?,
+                    width: r.get(5)?,
+                    height: r.get(6)?,
+                    modified_at: r.get::<_, i64>(7)?.to_string(),
+                    sort_at: r.get(8)?,
+                    capture_at: r.get(9)?,
+                    thumbnail_path: r.get(10)?,
+                    is_favourite: r.get::<_, i64>(11)? != 0,
+                    rating: r.get(12)?,
+                    is_hidden: r.get::<_, i64>(13)? != 0,
+                    duration_ms: r.get(14)?,
+                };
+                scored.push((dot, mv));
+            }
+        }
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.truncate(limit);
+        Ok(scored
+            .into_iter()
+            .map(|(score, media)| SemanticSearchHit { media, score })
+            .collect())
+    }
+
+    pub fn list_smart_albums(&self) -> Result<Vec<SmartAlbumView>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,name,query_json,created_at FROM smart_albums ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SmartAlbumView {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    query_json: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_smart_album(
+        &mut self,
+        name: &str,
+        query: &MediaQuery,
+    ) -> Result<SmartAlbumView, Error> {
+        let id = Uuid::new_v4().to_string();
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        let query_json = serde_json::to_string(query).unwrap_or_else(|_| "{}".to_owned());
+        self.conn.execute(
+            "INSERT INTO smart_albums(id,name,query_json,created_at)VALUES(?,?,?,?)",
+            params![id, name, query_json, now],
+        )?;
+        Ok(SmartAlbumView {
+            id,
+            name: name.to_owned(),
+            query_json,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_smart_album(&mut self, id: &str) -> Result<(), Error> {
+        self.conn.execute("DELETE FROM smart_albums WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    pub fn relocate_root(&mut self, root_id: &str, new_root_path: &Path) -> Result<usize, Error> {
+        let new_root = new_root_path.to_string_lossy().into_owned();
+        let tx = self.conn.transaction()?;
+        let old_root: String = tx.query_row(
+            "SELECT path FROM roots WHERE id=?",
+            [root_id],
+            |r| r.get(0),
+        )?;
+        if old_root == new_root {
+            return Ok(0);
+        }
+        let conflict: Option<String> = tx
+            .query_row(
+                "SELECT id FROM roots WHERE path=? AND id!=?",
+                params![new_root, root_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if conflict.is_some() {
+            return Err(Error::Sql(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+                Some("Target root path is already indexed".to_owned()),
+            )));
+        }
+        fn norm(s: &str) -> &str {
+            s.trim_start_matches(r"\\?\")
+        }
+        let old_norm = norm(&old_root);
+        let target_base = if old_root.starts_with(r"\\?\") && !new_root.starts_with(r"\\?\") {
+            format!(r"\\?\{new_root}")
+        } else {
+            new_root.clone()
+        };
+        tx.execute(
+            "UPDATE roots SET path=? WHERE id=?",
+            params![new_root, root_id],
+        )?;
+        let folder_rows: Vec<(i64, String)> = {
+            let mut s = tx.prepare("SELECT id,path FROM folders WHERE root_id=?")?;
+            let out = s
+                .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            out
+        };
+        {
+            let mut upd = tx.prepare("UPDATE folders SET path=? WHERE id=?")?;
+            for (fid, fpath) in folder_rows {
+                if let Some(rel) = norm(&fpath).strip_prefix(old_norm) {
+                    let prefix = if fpath.starts_with(r"\\?\") {
+                        format!(r"\\?\{}", norm(&new_root))
+                    } else {
+                        norm(&target_base).to_owned()
+                    };
+                    let updated = format!("{prefix}{rel}");
+                    upd.execute(params![updated, fid])?;
+                }
+            }
+        }
+        let media_rows: Vec<(String, String)> = {
+            let mut s = tx.prepare("SELECT id,path FROM media_files WHERE root_id=?")?;
+            let out = s
+                .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            out
+        };
+        let mut count = 0usize;
+        {
+            let mut upd = tx.prepare("UPDATE media_files SET path=? WHERE id=?")?;
+            for (mid, mpath) in media_rows {
+                if let Some(rel) = norm(&mpath).strip_prefix(old_norm) {
+                    let prefix = if mpath.starts_with(r"\\?\") {
+                        format!(r"\\?\{}", norm(&new_root))
+                    } else {
+                        norm(&target_base).to_owned()
+                    };
+                    let updated = format!("{prefix}{rel}");
+                    upd.execute(params![updated, mid])?;
+                    count += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(count)
     }
 
     pub fn folders(&self) -> Result<Vec<FolderView>, Error> {
@@ -1434,7 +1938,7 @@ impl Catalogue {
         };
 
         let sql = format!(
-            "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,mm.width,mm.height,COALESCE(m.modified_at,0),m.sort_at,mm.capture_at,t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0),COALESCE(mf.is_hidden,0)
+            "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,mm.width,mm.height,COALESCE(m.modified_at,0),m.sort_at,mm.capture_at,t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0),COALESCE(mf.is_hidden,0),mm.duration_ms
              FROM media_files m
              {joins_sql}
              {where_sql}
@@ -1460,6 +1964,7 @@ impl Catalogue {
                     is_favourite: r.get::<_, i64>(11)? != 0,
                     rating: r.get(12)?,
                     is_hidden: r.get::<_, i64>(13)? != 0,
+                    duration_ms: r.get(14)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1473,6 +1978,7 @@ impl Catalogue {
                 "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,m.created_at,COALESCE(m.modified_at,0),
                         mm.width,mm.height,mm.orientation,mm.camera_make,mm.camera_model,mm.capture_at,mm.gps_lat,mm.gps_lon,
                         mm.lens_model,mm.focal_length_mm,mm.aperture_f,mm.shutter_speed,mm.iso,
+                        mm.duration_ms,mm.video_codec,mm.audio_codec,mm.fps,
                         t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0)
                  FROM media_files m
                  LEFT JOIN media_metadata mm ON mm.media_id=m.id
@@ -1502,9 +2008,13 @@ impl Catalogue {
                         aperture_f: r.get(17)?,
                         shutter_speed: r.get(18)?,
                         iso: r.get(19)?,
-                        thumbnail_path: r.get(20)?,
-                        is_favourite: r.get::<_, i64>(21)? != 0,
-                        rating: r.get(22)?,
+                        duration_ms: r.get(20)?,
+                        video_codec: r.get(21)?,
+                        audio_codec: r.get(22)?,
+                        fps: r.get(23)?,
+                        thumbnail_path: r.get(24)?,
+                        is_favourite: r.get::<_, i64>(25)? != 0,
+                        rating: r.get(26)?,
                         album_ids: Vec::new(),
                         tags: Vec::new(),
                         people: Vec::new(),
@@ -1605,6 +2115,55 @@ impl Catalogue {
                 iso=COALESCE(excluded.iso,media_metadata.iso)",
             params![media_id, lens_model, focal_length_mm, aperture_f, shutter_speed, iso],
         )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_video_metadata(
+        &self,
+        media_id: &str,
+        duration_ms: Option<i64>,
+        width: Option<i64>,
+        height: Option<i64>,
+        video_codec: Option<&str>,
+        audio_codec: Option<&str>,
+        fps: Option<f64>,
+        capture_at: Option<i64>,
+        gps_lat: Option<f64>,
+        gps_lon: Option<f64>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO media_metadata(media_id,duration_ms,width,height,video_codec,audio_codec,fps,capture_at,gps_lat,gps_lon)
+             VALUES(?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(media_id) DO UPDATE SET
+                duration_ms=COALESCE(excluded.duration_ms,media_metadata.duration_ms),
+                width=COALESCE(excluded.width,media_metadata.width),
+                height=COALESCE(excluded.height,media_metadata.height),
+                video_codec=COALESCE(excluded.video_codec,media_metadata.video_codec),
+                audio_codec=COALESCE(excluded.audio_codec,media_metadata.audio_codec),
+                fps=COALESCE(excluded.fps,media_metadata.fps),
+                capture_at=COALESCE(excluded.capture_at,media_metadata.capture_at),
+                gps_lat=COALESCE(excluded.gps_lat,media_metadata.gps_lat),
+                gps_lon=COALESCE(excluded.gps_lon,media_metadata.gps_lon)",
+            params![
+                media_id,
+                duration_ms,
+                width,
+                height,
+                video_codec,
+                audio_codec,
+                fps,
+                capture_at,
+                gps_lat,
+                gps_lon
+            ],
+        )?;
+        if let Some(cap) = capture_at {
+            self.conn.execute(
+                "UPDATE media_files SET sort_at=? WHERE id=?",
+                params![cap, media_id],
+            )?;
+        }
         Ok(())
     }
 
@@ -2094,6 +2653,73 @@ impl Catalogue {
                 Ok(changed)
             }
         }
+    }
+
+    pub fn resolve_selection_paths(
+        &self,
+        sel: &SelectionDescriptor,
+        limit: usize,
+        images_only: bool,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let mut out = Vec::new();
+        match sel {
+            SelectionDescriptor::Explicit { ids } => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id,path,filename,mime_type FROM media_files WHERE id=?")?;
+                for id in ids.iter().take(limit) {
+                    if let Some((mid, p, fname, mime)) = stmt
+                        .query_row([id], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                            ))
+                        })
+                        .optional()?
+                    {
+                        if !images_only || mime.starts_with("image/") {
+                            out.push((mid, p, fname));
+                        }
+                    }
+                }
+            }
+            SelectionDescriptor::AllMatching {
+                query,
+                excluded_ids,
+            } => {
+                let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
+                if images_only {
+                    clauses.push("m.mime_type LIKE 'image/%'".to_owned());
+                }
+                let excluded: std::collections::HashSet<&str> =
+                    excluded_ids.iter().map(String::as_str).collect();
+                let where_sql = if clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!("WHERE {}", clauses.join(" AND "))
+                };
+                let lim_idx = bind_vals.len() + 1;
+                bind_vals.push(Value::Integer((limit + excluded_ids.len()) as i64));
+                let sql = format!(
+                    "SELECT m.id,m.path,m.filename FROM media_files m {joins_sql} {where_sql} ORDER BY m.sort_at DESC LIMIT ?{lim_idx}"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(bind_vals))?;
+                while let Some(r) = rows.next()? {
+                    let id: String = r.get(0)?;
+                    if excluded.contains(id.as_str()) {
+                        continue;
+                    }
+                    out.push((id, r.get(1)?, r.get(2)?));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn remove_selection_from_album(
@@ -2729,6 +3355,7 @@ impl Catalogue {
                 is_favourite: r.get::<_, i64>(13)? != 0,
                 rating: r.get(14)?,
                 is_hidden: false,
+                duration_ms: None,
             };
             if let Some(last) = out.last_mut().filter(|g| g.id == gid) {
                 last.items.push(item);
@@ -4797,5 +5424,185 @@ mod tests {
         assert_eq!(undone.edit_json, "{\"brightness\":0.1}");
         let restored = c.restore_edit_revision(&img_id, &r2.current_revision_id.unwrap()).unwrap().unwrap();
         assert_eq!(restored.edit_json, "{\"brightness\":0.4}");
+    }
+
+    #[test]
+    fn persists_clip_embeddings_semantic_search_and_smart_albums() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut c = Catalogue::open(&root.join("cat.db")).unwrap();
+        let mk = |name: &str| ScannedMedia {
+            id: Uuid::new_v4(),
+            root_path: root.clone(),
+            path: root.join(name),
+            filename: name.to_owned(),
+            size_bytes: 100,
+            mime_type: "image/jpeg".to_owned(),
+            width: None,
+            height: None,
+            created_at: None,
+            modified_at: None,
+        };
+        let m1 = mk("beach.jpg");
+        let m2 = mk("receipt.jpg");
+        let (id1, id2) = (m1.id.to_string(), m2.id.to_string());
+        c.add_scan(&root, &[m1, m2]).unwrap();
+
+        c.upsert_media_embeddings(
+            "clip-vit-b32",
+            &[
+                (id1.clone(), vec![1.0, 0.0, 0.0, 0.0]),
+                (id2.clone(), vec![0.0, 1.0, 0.0, 0.0]),
+            ],
+        )
+        .unwrap();
+
+        let hits = c.semantic_search("clip-vit-b32", &[0.9, 0.1, 0.0, 0.0], 10, 0.5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].media.id, id1);
+        assert!(hits[0].score > 0.85);
+
+        let sa = c
+            .create_smart_album(
+                "Recent JPEGs",
+                &MediaQuery {
+                    media_kind: Some("image".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(c.list_smart_albums().unwrap().len(), 1);
+        c.delete_smart_album(&sa.id).unwrap();
+        assert!(c.list_smart_albums().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persists_video_metadata_across_v14_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut c = Catalogue::open(&root.join("cat.db")).unwrap();
+        let vid = ScannedMedia {
+            id: Uuid::new_v4(),
+            root_path: root.clone(),
+            path: root.join("clip.mp4"),
+            filename: "clip.mp4".to_owned(),
+            size_bytes: 2048,
+            mime_type: "video/mp4".to_owned(),
+            width: None,
+            height: None,
+            created_at: None,
+            modified_at: None,
+        };
+        let vid_id = vid.id.to_string();
+        c.add_scan(&root, &[vid]).unwrap();
+        c.update_video_metadata(
+            &vid_id,
+            Some(14_250),
+            Some(1920),
+            Some(1080),
+            Some("H.264"),
+            Some("AAC"),
+            Some(29.97),
+            Some(1_700_000_500),
+            Some(19.076),
+            Some(72.8777),
+        )
+        .unwrap();
+
+        let detail = c.media_detail(&vid_id).unwrap().unwrap();
+        assert_eq!(detail.duration_ms, Some(14_250));
+        assert_eq!(detail.width, Some(1920));
+        assert_eq!(detail.height, Some(1080));
+        assert_eq!(detail.video_codec.as_deref(), Some("H.264"));
+        assert_eq!(detail.audio_codec.as_deref(), Some("AAC"));
+        assert_eq!(detail.fps, Some(29.97));
+        assert_eq!(detail.capture_at, Some(1_700_000_500));
+
+        let rows = c.media().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_ms, Some(14_250));
+    }
+
+    #[test]
+    fn reattaches_externally_moved_file_and_relocates_root_preserving_albums_and_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib1");
+        std::fs::create_dir_all(&root).unwrap();
+        let orig_path = root.join("photo.jpg");
+        std::fs::write(&orig_path, b"unique-photo-bytes-12345").unwrap();
+        let orig_sha = photoagent_filesystem::sha256_file(&orig_path).unwrap();
+
+        let mut c = Catalogue::open(&dir.path().join("cat.db")).unwrap();
+        let m_orig = ScannedMedia {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, orig_path.to_string_lossy().as_bytes()),
+            root_path: root.clone(),
+            path: orig_path.clone(),
+            filename: "photo.jpg".to_owned(),
+            size_bytes: 24,
+            mime_type: "image/jpeg".to_owned(),
+            width: Some(100),
+            height: Some(100),
+            created_at: None,
+            modified_at: None,
+        };
+        let orig_id = m_orig.id.to_string();
+        c.add_scan(&root, &[m_orig]).unwrap();
+        c.conn
+            .execute(
+                "INSERT INTO media_metadata(media_id,sha256)VALUES(?,?) ON CONFLICT(media_id) DO UPDATE SET sha256=excluded.sha256",
+                params![orig_id, orig_sha],
+            )
+            .unwrap();
+
+        let album = c.create_album("Trip").unwrap();
+        c.add_to_album(&album.id, &[orig_id.clone()]).unwrap();
+        c.upsert_media_edit(&orig_id, 1, "fp1", "{\"brightness\":0.25}").unwrap();
+
+        // Simulate external move/rename in Explorer
+        let moved_dir = root.join("sub");
+        std::fs::create_dir_all(&moved_dir).unwrap();
+        let moved_path = moved_dir.join("renamed.jpg");
+        std::fs::rename(&orig_path, &moved_path).unwrap();
+
+        let m_moved = ScannedMedia {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, moved_path.to_string_lossy().as_bytes()),
+            root_path: root.clone(),
+            path: moved_path.clone(),
+            filename: "renamed.jpg".to_owned(),
+            size_bytes: 24,
+            mime_type: "image/jpeg".to_owned(),
+            width: None,
+            height: None,
+            created_at: None,
+            modified_at: None,
+        };
+        c.add_scan_batch(&root, &[m_moved]).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(moved_path.to_string_lossy().into_owned());
+        c.reconcile_root_after_scan(&root, &seen).unwrap();
+
+        // Original media ID, album, and edit history survived!
+        let detail = c.media_detail(&orig_id).unwrap().unwrap();
+        assert_eq!(detail.filename, "renamed.jpg");
+        assert_eq!(detail.path, moved_path.to_string_lossy());
+        assert_eq!(detail.album_ids, vec![album.id]);
+        assert!(c.get_media_edit(&orig_id).unwrap().is_some());
+
+        // Per-root watch toggle + root relocation
+        let root_id = c.roots().unwrap()[0].id.clone();
+        assert!(c.roots().unwrap()[0].watch_enabled);
+        c.set_root_watch_enabled(&root_id, false).unwrap();
+        assert!(!c.roots().unwrap()[0].watch_enabled);
+
+        let root2 = dir.path().join("lib2");
+        let moved_count = c.relocate_root(&root_id, &root2).unwrap();
+        assert_eq!(moved_count, 1);
+        assert_eq!(c.roots().unwrap()[0].path, root2.to_string_lossy());
+        assert!(c
+            .media_detail(&orig_id)
+            .unwrap()
+            .unwrap()
+            .path
+            .starts_with(&root2.to_string_lossy().into_owned()));
     }
 }

@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { SelectionDescriptorPayload } from './pagedWindow';
 import type {
   Album,
   CategoryCount,
+  CollageOptions,
+  HtmlGalleryResult,
+  ImportReport,
+  SemanticSearchHit,
+  SmartAlbum,
   EditParams,
   EditRevisionRecord,
   Folder,
@@ -134,4 +140,35 @@ export const tauriApi = {
     invoke<JournalExecutionResult[]>('recover_organiser_journals_cmd'),
   rollbackOrganiserJournal: (batchId: string) =>
     invoke<JournalExecutionResult>('rollback_organiser_journal_cmd', { batchId }),
+  openWithDefaultApp: (path: string) => invoke<void>('open_with_default_app', { path }),
+  setRootWatchEnabled: (rootId: string, enabled: boolean) =>
+    invoke<void>('set_root_watch_enabled', { rootId, enabled }),
+  relocateRoot: (rootId: string, newPath: string) =>
+    invoke<number>('relocate_root_cmd', { rootId, newPath }),
+  renderCollage: (
+    selection: SelectionDescriptorPayload,
+    destDir: string | null,
+    format: 'jpg' | 'png',
+    options: CollageOptions,
+  ) => invoke<string>('render_collage_cmd', { selection, destDir, format, options }),
+  exportHtmlGallery: (
+    selection: SelectionDescriptorPayload,
+    destDir: string,
+    title: string,
+    maxEdge?: number,
+  ) => invoke<HtmlGalleryResult>('export_html_gallery_cmd', { selection, destDir, title, maxEdge }),
+  importFolder: (sourceDir: string, destDir: string) =>
+    invoke<ImportReport>('import_folder_cmd', { sourceDir, destDir }),
+  exportForShare: (
+    selection: SelectionDescriptorPayload,
+    destDir: string,
+    maxEdge?: number,
+    openFolder?: boolean,
+  ) => invoke<string[]>('export_for_share_cmd', { selection, destDir, maxEdge, openFolder }),
+  semanticSearch: (query: string, limit?: number) =>
+    safeInvoke<SemanticSearchHit[]>('semantic_search_cmd', { query, limit }, []),
+  listSmartAlbums: () => safeInvoke<SmartAlbum[]>('list_smart_albums_cmd', undefined, []),
+  createSmartAlbum: (name: string, query: Record<string, unknown>) =>
+    invoke<SmartAlbum>('create_smart_album_cmd', { name, query }),
+  deleteSmartAlbum: (id: string) => invoke<void>('delete_smart_album_cmd', { id }),
 };
