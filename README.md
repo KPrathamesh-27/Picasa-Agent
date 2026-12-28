@@ -1,24 +1,44 @@
 # Picasa-Agent (`PhotoAgent`)
 
-A local-first, high-performance Windows desktop photo and video manager built with **Rust + Tauri 2 + SQLite (WAL) + React + TypeScript**, inspired by classic Picasa workflows and designed to scale to 100k–500k+ media libraries.
+[![CI](https://github.com/KPrathamesh-27/Picasa-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/KPrathamesh-27/Picasa-Agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](Cargo.toml)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.0-24C8DB.svg)](src-tauri/tauri.conf.json)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011-0078D6.svg)](#prerequisites)
 
-Repository: <https://github.com/KPrathamesh-27/Picasa-Agent.git>
+A local-first, high-performance desktop photo and video manager built with **Rust + Tauri 2 + SQLite (WAL) + React + TypeScript**, inspired by classic Picasa workflows and engineered to scale cleanly to **100k–500k+ media libraries** on modest hardware (tested on Intel i5-9300HF, 8 GB RAM, GTX 1050 3 GB).
 
 ---
 
-## Core Capabilities
+## Why Picasa-Agent?
 
-- **Fast Local Indexing & Bounded Gallery:** Streaming directory discovery, 3-connection SQLite WAL read pool + single writer, 5-sort keyset pagination (`date_desc`, `date_asc`, `name_asc`, `size_desc`, `type_asc`), virtualized React grid (`@tanstack/react-virtual`) with bounded 5-page (`<= 500` items) retention, and compact `SelectionDescriptor` bulk album ops.
-- **Thumbnails & Metadata:** `zune-jpeg` reduced-IDCT decode, `fast_image_resize` SIMD scaling, 2-level sharded disk cache, EXIF extraction (`kamadak-exif`), and FFmpeg video keyframe thumbnails.
-- **On-Device AI (Opt-In & Local):**
-  - GPU-accelerated CLIP ViT-B/32 visual classification & tagging (`TensorRT -> CUDA -> DirectML -> CPU` cascade with VRAM budgeting).
-  - Face detection (`SCRFD` / `Ultra-Light` / `PyramidBox`) + Stage-0 liveness gate + `ArcFace` 512-d embeddings + constrained LLR clustering.
-  - Exact SHA-256 + 4×16-bit multi-index `dHash` near-duplicate detection.
-- **AI Organiser (Folder Structure Designer):**
-  - 5-stage workflow: **Analyse → Generate → Customise Tree → Preview → Execute**.
-  - 5 deterministic strategies (`fully_ai_generated`, `date_first`, `category_first`, `date_and_category`, `event_and_location_first`).
-  - Crash-safe append-only JSONL execution journal (`Pending → Completed`), SHA-256 verification, startup recovery, and journal-backed rollback.
-- **Verified Backups:** Manifest-backed incremental backups with size/SHA-256 verification.
+- **100% Local & Private:** Zero cloud uploads. Every index, thumbnail, CLIP tag, OCR index, and face cluster stays on your machine.
+- **Built for Large Libraries:** 3-connection SQLite WAL read pool, 5-sort keyset pagination, bounded 5-page (`<= 500` items) virtualized React grid (`@tanstack/react-virtual`), and SQLite-backed `SelectionDescriptor` bulk operations.
+- **GPU-Accelerated On-Device AI:** Automatic `TensorRT -> CUDA -> DirectML -> CPU` execution provider cascade with VRAM budgeting for CLIP ViT-B/32 visual tagging and opt-in SCRFD/Ultra-Light + ArcFace face clustering.
+- **Crash-Safe AI Organiser:** 5-stage Folder Structure Designer (**Analyse → Generate → Customise → Preview → Execute**) backed by an append-only JSONL journal, SHA-256 verification, startup recovery, and one-click rollback.
+
+---
+
+## Measured Performance (`v0.1.0-rc1`)
+
+Measured on Windows 11 (`i5-9300HF`, `7.91 GB` RAM, `GTX 1050 3 GB`):
+
+| Workload | Result |
+|---|---|
+| **100k Library Plan** (`analyse` + `generate` + `plan`) | `89.3ms` + `261.9ms` + `2,064.9ms` p50 (`120.6 MB` Peak RSS) |
+| **500k Library Plan** (`analyse` + `generate` + `plan`) | `451.7ms` + `1,433.9ms` + `10,435.8ms` p50 (`604.8 MB` Peak RSS) |
+| **Real-Disk SHA-256 Verification** (`10 × 10 MB`) | `225.6 MB/s` p50 |
+| **Real-Disk Journaled Execution** (small / large) | `55.1 files/s` (`32 KB`) / `93.8 MB/s` (`10 MB`) |
+| **Automated Test Suite** | `64` Rust workspace tests + `14` Vitest tests passing |
+
+See [`docs/RELEASE_CANDIDATE_REPORT.md`](docs/RELEASE_CANDIDATE_REPORT.md) for full 5-run `p50`/`p95` distributions.
+
+---
+
+## Download / Install
+
+- **Prebuilt Windows Installer:** Download the latest `.exe` / `.msi` from [GitHub Releases](https://github.com/KPrathamesh-27/Picasa-Agent/releases).
+- **Optional Local AI Models:** Place ONNX models under `models/` per [`models/README.md`](models/README.md) (excluded from git due to GitHub's 100 MB file limit).
 
 ---
 
@@ -43,41 +63,30 @@ docs/                     # Architecture, Organiser decisions, RC report, v2 gap
 
 ---
 
-## Prerequisites
+## Build From Source
+
+### Prerequisites
 
 - **Node.js 20+**
 - **Rust (stable MSVC toolchain)** with `cargo` on `PATH`
-- **Microsoft Edge WebView2 Runtime** (standard on Windows 11)
-- **FFmpeg** on `PATH` (optional, for video thumbnails)
-- **Local ONNX models:** See [`models/README.md`](models/README.md) (`*.onnx` binaries are gitignored).
+- **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11)
+- **FFmpeg** on `PATH` (optional, for video frame thumbnails)
 
----
-
-## Quick Start & Verification
+### Commands
 
 ```powershell
-# Install frontend dependencies
 npm install
-
-# Run desktop app in development mode
-npm run tauri dev
-
-# Build production desktop installer
-npm run tauri build
+npm run tauri dev      # Development mode
+npm run tauri build    # Production Windows installer (.exe / .msi)
 ```
 
-### Run Tests & Benchmarks
+### Tests & Benchmarks
 
 ```powershell
-# Rust workspace tests (64 tests across 12 crates)
 cargo test --workspace
-
-# Frontend unit tests, typecheck, and bundle
 npm test
 npx tsc --noEmit
 npm run build
-
-# AI Organiser 100k/500k + real-disk release benchmark
 cargo run -p photoagent-organiser --example organiser_bench --release
 ```
 
@@ -88,4 +97,10 @@ cargo run -p photoagent-organiser --example organiser_bench --release
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System boundaries, data flow, and core invariants.
 - [`docs/ORGANISER_DECISIONS.md`](docs/ORGANISER_DECISIONS.md) — AI Organiser strategies, confidence calibration, and journal durability.
 - [`docs/RELEASE_CANDIDATE_REPORT.md`](docs/RELEASE_CANDIDATE_REPORT.md) — Machine specs, 5-run benchmark distributions, and RC sign-off.
-- [`docs/V2_GAP_ANALYSIS.md`](docs/V2_GAP_ANALYSIS.md) — PhotoAgent v2 audit and Milestone B–I roadmap.
+- [`docs/V2_GAP_ANALYSIS.md`](docs/V2_GAP_ANALYSIS.md) — PhotoAgent v2 roadmap (editor, video playback, OSM map, collage, import, semantic search).
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
