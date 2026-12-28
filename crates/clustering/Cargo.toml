@@ -1,0 +1,6 @@
+[package]
+name = "photoagent-clustering"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,94 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  Album,
+  CategoryCount,
+  Folder,
+  FolderNodeDetails,
+  ImmutableOrganisationPlan,
+  JournalExecutionResult,
+  LibraryAnalysisReport,
+  Media,
+  MediaQueryResult,
+  OrganiseConfig,
+  OrganiserJournalSummary,
+  ProposedFolderTree,
+  Root,
+  ScanOutcome,
+  TreeMutationOp,
+} from '../types';
+
+export const isTauriRuntime = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+async function safeInvoke<T>(cmd: string, args: Record<string, unknown> | undefined, fallback: T): Promise<T> {
+  if (!isTauriRuntime()) {
+    return fallback;
+  }
+  return invoke<T>(cmd, args);
+}
+
+export const tauriApi = {
+  listRoots: () => safeInvoke<Root[]>('list_roots', undefined, []),
+  listFolders: () => safeInvoke<Folder[]>('list_folders', undefined, []),
+  listAlbums: () => safeInvoke<Album[]>('list_albums', undefined, []),
+  listTags: () => safeInvoke<CategoryCount[]>('list_tags', undefined, []),
+  getFavouritesCount: () => safeInvoke<number>('get_favourites_count', undefined, 0),
+  queryMedia: (query: Record<string, unknown>) =>
+    safeInvoke<Media[]>('query_media', { query }, []),
+  setFavourite: (mediaId: string, isFavourite: boolean) =>
+    safeInvoke<void>('set_favourite', { mediaId, isFavourite }, undefined),
+  setRating: (mediaId: string, rating: number) =>
+    safeInvoke<void>('set_rating', { mediaId, rating }, undefined),
+  addAndScanRoot: (path: string) =>
+    invoke<ScanOutcome>('add_and_scan_root', { path }),
+  rescanRoot: (path: string) =>
+    invoke<ScanOutcome>('rescan_root', { path }),
+  removeRoot: (rootId: string) =>
+    invoke<void>('remove_root', { rootId }),
+  cancelScan: () => safeInvoke<void>('cancel_scan', undefined, undefined),
+  createAlbum: (name: string) => invoke<Album>('create_album', { name }),
+  renameAlbum: (albumId: string, name: string) =>
+    invoke<void>('rename_album', { albumId, name }, undefined),
+  deleteAlbum: (albumId: string) =>
+    invoke<void>('delete_album', { albumId }, undefined),
+  addToAlbum: (albumId: string, mediaIds: string[]) =>
+    invoke<void>('add_to_album', { albumId, mediaIds }),
+  removeFromAlbum: (albumId: string, mediaIds: string[]) =>
+    invoke<void>('remove_from_album', { albumId, mediaIds }),
+  addSelectionToAlbum: (albumId: string, selection: Record<string, unknown>) =>
+    invoke<number>('add_selection_to_album', { albumId, selection }),
+  removeSelectionFromAlbum: (albumId: string, selection: Record<string, unknown>) =>
+    invoke<number>('remove_selection_from_album', { albumId, selection }),
+  openInExplorer: (path: string) =>
+    safeInvoke<void>('open_in_explorer', { path }, undefined),
+  openLogsFolder: () => safeInvoke<void>('open_logs_folder', undefined, undefined),
+  generateMissingThumbnails: (priorityFolder: string | null) =>
+    safeInvoke<number>('generate_missing_thumbnails', { priorityFolder }, 0),
+  prioritizeThumbnails: (mediaIds: string[]) =>
+    safeInvoke<void>('prioritize_thumbnails', { mediaIds }, undefined),
+  runIntelligenceClassification: (runOcr: boolean) =>
+    invoke<MediaQueryResult>('run_intelligence_classification', { runOcr }),
+  cancelIntelligenceTask: (task: string) =>
+    safeInvoke<void>('cancel_intelligence_task', { task }, undefined),
+  analyseLibrary: (rootId: string | null) =>
+    invoke<LibraryAnalysisReport>('analyse_library_cmd', { rootId }),
+  generateFolderStructure: (
+    rootId: string | null,
+    config: OrganiseConfig,
+    previousTree: ProposedFolderTree | null,
+  ) => invoke<ProposedFolderTree>('generate_folder_structure_cmd', { rootId, config, previousTree }),
+  mutateFolderTree: (tree: ProposedFolderTree, op: TreeMutationOp) =>
+    invoke<ProposedFolderTree>('mutate_folder_tree_cmd', { tree, op }),
+  getFolderNodeDetails: (tree: ProposedFolderTree, folderId: string) =>
+    invoke<FolderNodeDetails>('get_folder_node_details_cmd', { tree, folderId }),
+  previewOrganisationPlan: (tree: ProposedFolderTree, config: OrganiseConfig) =>
+    invoke<ImmutableOrganisationPlan>('preview_organisation_plan_cmd', { tree, config }),
+  executeOrganisationPlanV2: (plan: ImmutableOrganisationPlan) =>
+    invoke<JournalExecutionResult>('execute_organisation_plan_v2', { plan }),
+  listOrganiseJournals: () =>
+    safeInvoke<OrganiserJournalSummary[]>('list_organise_journals_cmd', undefined, []),
+  recoverOrganiserJournals: () =>
+    invoke<JournalExecutionResult[]>('recover_organiser_journals_cmd'),
+  rollbackOrganiserJournal: (batchId: string) =>
+    invoke<JournalExecutionResult>('rollback_organiser_journal_cmd', { batchId }),
+};

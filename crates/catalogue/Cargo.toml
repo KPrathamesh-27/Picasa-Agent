@@ -1,0 +1,21 @@
+[package]
+name = "photoagent-catalogue"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+chrono.workspace = true
+photoagent-backup-engine = { path = "../backup_engine" }
+photoagent-duplicate-detection = { path = "../duplicate_detection" }
+photoagent-intelligence = { path = "../intelligence" }
+photoagent-organiser = { path = "../organiser" }
+photoagent-scanner = { path = "../scanner" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json = "1"
+thiserror.workspace = true
+uuid.workspace = true
+[dev-dependencies]
+image.workspace = true
+photoagent-filesystem = { path = "../filesystem" }
+photoagent-thumbnails = { path = "../thumbnails" }
+tempfile = "3"

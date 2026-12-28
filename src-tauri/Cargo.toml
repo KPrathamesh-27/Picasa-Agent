@@ -1,0 +1,28 @@
+[package]
+name = "photoagent-desktop"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+[dependencies]
+notify = "7"
+photoagent-backup-engine = { path = "../crates/backup_engine" }
+photoagent-catalogue = { path = "../crates/catalogue" }
+photoagent-clustering = { path = "../crates/clustering" }
+photoagent-duplicate-detection = { path = "../crates/duplicate_detection" }
+photoagent-filesystem = { path = "../crates/filesystem" }
+photoagent-intelligence = { path = "../crates/intelligence" }
+photoagent-metadata = { path = "../crates/metadata" }
+photoagent-organiser = { path = "../crates/organiser" }
+photoagent-scanner = { path = "../crates/scanner" }
+photoagent-thumbnails = { path = "../crates/thumbnails" }
+rayon.workspace = true
+serde.workspace = true
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+thiserror.workspace = true
+tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true

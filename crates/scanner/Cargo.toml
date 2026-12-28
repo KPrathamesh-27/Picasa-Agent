@@ -1,0 +1,12 @@
+[package]
+name = "photoagent-scanner"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+photoagent-filesystem = { path = "../filesystem" }
+photoagent-metadata = { path = "../metadata" }
+rayon.workspace = true
+uuid.workspace = true
+[dev-dependencies]
+image.workspace = true
+tempfile = "3"

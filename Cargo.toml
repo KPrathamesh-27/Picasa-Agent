@@ -1,0 +1,31 @@
+[workspace]
+members = ["src-tauri", "crates/filesystem", "crates/catalogue", "crates/metadata", "crates/scanner", "crates/thumbnails", "crates/backup_engine", "crates/duplicate_detection", "crates/intelligence", "crates/clustering", "crates/organiser"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[workspace.dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
+rayon = "1.10"
+rusqlite = { version = "0.32", features = ["bundled", "chrono"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "1.0"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.photoagent-intelligence]
+opt-level = 3
+
+[profile.dev.package.photoagent-clustering]
+opt-level = 3
+
+[profile.dev.package.photoagent-thumbnails]
+opt-level = 3
