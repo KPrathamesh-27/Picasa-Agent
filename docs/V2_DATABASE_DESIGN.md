@@ -40,4 +40,21 @@ All migrations in `crates/catalogue/src/lib.rs` are **forward-only**, idempotent
   - `updated_at INTEGER NOT NULL`
 - Rendered previews are stored on disk under `$APPDATA/edit_previews/`, never as large blobs in SQLite.
 
+---
+
+## Migration v13 (Milestone D Hardening — Versioned Edit Revisions & Source Fingerprint)
+
+- **`media_edit_revisions` table:**
+  - `revision_id TEXT PRIMARY KEY`
+  - `media_id TEXT NOT NULL REFERENCES media_files(id)`
+  - `parent_revision_id TEXT`
+  - `schema_version INTEGER NOT NULL`
+  - `source_fingerprint TEXT NOT NULL`
+  - `edit_json TEXT NOT NULL`
+  - `label TEXT NOT NULL`
+  - `created_at INTEGER NOT NULL`
+- **`media_edits.current_revision_id TEXT`:** Points to the active revision in `media_edit_revisions`, enabling persistent undo/redo across restarts and restoring any prior revision.
+- **Source Fingerprint Format:** `"{size_bytes}:{modified_epoch_secs}:{head_tail_sha256_16}"` (SHA-256 of first 64 KiB + last 64 KiB). Validated before preview/export to prevent applying stale recipes to replaced files.
+
+
 

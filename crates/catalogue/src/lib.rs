@@ -99,8 +99,21 @@ pub struct MediaEditRecord {
     pub schema_version: u32,
     pub source_fingerprint: String,
     pub edit_json: String,
+    pub current_revision_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditRevisionRecord {
+    pub revision_id: String,
+    pub media_id: String,
+    pub parent_revision_id: Option<String>,
+    pub schema_version: u32,
+    pub source_fingerprint: String,
+    pub edit_json: String,
+    pub label: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -678,6 +691,33 @@ impl Catalogue {
                     updated_at INTEGER NOT NULL
                  );
                  INSERT OR IGNORE INTO schema_migrations VALUES(12);",
+            )?;
+        }
+        if version < 13 {
+            let has_cur_rev: bool = self
+                .conn
+                .prepare("PRAGMA table_info(media_edits)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|col| col == "current_revision_id");
+            if !has_cur_rev {
+                self.conn.execute_batch(
+                    "ALTER TABLE media_edits ADD COLUMN current_revision_id TEXT;",
+                )?;
+            }
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS media_edit_revisions (
+                    revision_id TEXT PRIMARY KEY,
+                    media_id TEXT NOT NULL REFERENCES media_files(id),
+                    parent_revision_id TEXT,
+                    schema_version INTEGER NOT NULL,
+                    source_fingerprint TEXT NOT NULL,
+                    edit_json TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT 'Edit',
+                    created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS ix_edit_revisions_media ON media_edit_revisions(media_id, created_at DESC);
+                 INSERT OR IGNORE INTO schema_migrations VALUES(13);",
             )?;
         }
         Ok(())
@@ -1632,7 +1672,7 @@ impl Catalogue {
         Ok(self
             .conn
             .query_row(
-                "SELECT media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at
+                "SELECT media_id,schema_version,source_fingerprint,edit_json,current_revision_id,created_at,updated_at
                  FROM media_edits WHERE media_id=?",
                 [media_id],
                 |r| {
@@ -1641,8 +1681,9 @@ impl Catalogue {
                         schema_version: r.get::<_, i64>(1)? as u32,
                         source_fingerprint: r.get(2)?,
                         edit_json: r.get(3)?,
-                        created_at: r.get(4)?,
-                        updated_at: r.get(5)?,
+                        current_revision_id: r.get(4)?,
+                        created_at: r.get(5)?,
+                        updated_at: r.get(6)?,
                     })
                 },
             )
@@ -1657,17 +1698,122 @@ impl Catalogue {
         edit_json: &str,
     ) -> Result<MediaEditRecord, Error> {
         let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        let parent_rev: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT current_revision_id FROM media_edits WHERE media_id=?",
+                [media_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let rev_id = Uuid::new_v4().to_string();
         self.conn.execute(
-            "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at)
-             VALUES(?,?,?,?,?,?)
+            "INSERT INTO media_edit_revisions(revision_id,media_id,parent_revision_id,schema_version,source_fingerprint,edit_json,label,created_at)
+             VALUES(?,?,?,?,?,?,'Edit',?)",
+            params![
+                rev_id,
+                media_id,
+                parent_rev,
+                i64::from(schema_version),
+                source_fingerprint,
+                edit_json,
+                now
+            ],
+        )?;
+        self.conn.execute(
+            "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,current_revision_id,created_at,updated_at)
+             VALUES(?,?,?,?,?,?,?)
              ON CONFLICT(media_id) DO UPDATE SET
                 schema_version=excluded.schema_version,
                 source_fingerprint=excluded.source_fingerprint,
                 edit_json=excluded.edit_json,
+                current_revision_id=excluded.current_revision_id,
                 updated_at=excluded.updated_at",
-            params![media_id, i64::from(schema_version), source_fingerprint, edit_json, now, now],
+            params![media_id, i64::from(schema_version), source_fingerprint, edit_json, rev_id, now, now],
         )?;
         Ok(self.get_media_edit(media_id)?.unwrap())
+    }
+
+    pub fn list_edit_revisions(&self, media_id: &str) -> Result<Vec<EditRevisionRecord>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT revision_id,media_id,parent_revision_id,schema_version,source_fingerprint,edit_json,label,created_at
+             FROM media_edit_revisions
+             WHERE media_id=?
+             ORDER BY rowid DESC
+             LIMIT 50",
+        )?;
+        let rows = stmt
+            .query_map([media_id], |r| {
+                Ok(EditRevisionRecord {
+                    revision_id: r.get(0)?,
+                    media_id: r.get(1)?,
+                    parent_revision_id: r.get(2)?,
+                    schema_version: r.get::<_, i64>(3)? as u32,
+                    source_fingerprint: r.get(4)?,
+                    edit_json: r.get(5)?,
+                    label: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn restore_edit_revision(
+        &self,
+        media_id: &str,
+        revision_id: &str,
+    ) -> Result<Option<MediaEditRecord>, Error> {
+        let rev: Option<(u32, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT schema_version,source_fingerprint,edit_json FROM media_edit_revisions WHERE revision_id=? AND media_id=?",
+                params![revision_id, media_id],
+                |r| Ok((r.get::<_, i64>(0)? as u32, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((sv, fp, ej)) = rev else {
+            return Ok(None);
+        };
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,current_revision_id,created_at,updated_at)
+             VALUES(?,?,?,?,?,?,?)
+             ON CONFLICT(media_id) DO UPDATE SET
+                schema_version=excluded.schema_version,
+                source_fingerprint=excluded.source_fingerprint,
+                edit_json=excluded.edit_json,
+                current_revision_id=excluded.current_revision_id,
+                updated_at=excluded.updated_at",
+            params![media_id, i64::from(sv), fp, ej, revision_id, now, now],
+        )?;
+        self.get_media_edit(media_id)
+    }
+
+    pub fn undo_media_edit(&self, media_id: &str) -> Result<Option<MediaEditRecord>, Error> {
+        let Some(cur) = self.get_media_edit(media_id)? else {
+            return Ok(None);
+        };
+        let Some(cur_rev_id) = cur.current_revision_id else {
+            self.delete_media_edit(media_id)?;
+            return Ok(None);
+        };
+        let parent_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT parent_revision_id FROM media_edit_revisions WHERE revision_id=?",
+                [cur_rev_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(pid) = parent_id {
+            self.restore_edit_revision(media_id, &pid)
+        } else {
+            self.delete_media_edit(media_id)?;
+            Ok(None)
+        }
     }
 
     pub fn delete_media_edit(&self, media_id: &str) -> Result<(), Error> {
@@ -4640,5 +4786,16 @@ mod tests {
         assert_eq!(applied, 1);
         assert!(c.get_media_edit(&img_id).unwrap().is_some());
         assert!(c.get_media_edit(&vid_id).unwrap().is_none());
+
+        // Persistent revision history + undo/restore across restart
+        let r1 = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.1}").unwrap();
+        let r2 = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.4}").unwrap();
+        assert_ne!(r1.current_revision_id, r2.current_revision_id);
+        let revs = c.list_edit_revisions(&img_id).unwrap();
+        assert!(revs.len() >= 2);
+        let undone = c.undo_media_edit(&img_id).unwrap().unwrap();
+        assert_eq!(undone.edit_json, "{\"brightness\":0.1}");
+        let restored = c.restore_edit_revision(&img_id, &r2.current_revision_id.unwrap()).unwrap().unwrap();
+        assert_eq!(restored.edit_json, "{\"brightness\":0.4}");
     }
 }

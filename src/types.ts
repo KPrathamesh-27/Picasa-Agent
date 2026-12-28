@@ -87,6 +87,17 @@ export type MediaEditView = {
   updated_at: number;
 };
 
+export type EditRevisionRecord = {
+  revision_id: string;
+  media_id: string;
+  parent_revision_id: string | null;
+  schema_version: number;
+  source_fingerprint: string;
+  edit_json: string;
+  label: string;
+  created_at: number;
+};
+
 export type Root = {
   id: string;
   path: string;

@@ -300,6 +300,11 @@ async fn get_media_edit(
         let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
         let preview_path = if let Some(d) = detail {
             if !params.is_identity() && !d.mime_type.starts_with("video/") {
+                photoagent_thumbnails::validate_source_fingerprint(
+                    Path::new(&d.path),
+                    &rec.source_fingerprint,
+                )
+                .map_err(|e| e.to_string())?;
                 photoagent_thumbnails::render_edit_preview(
                     Path::new(&d.path),
                     &preview_dir,
@@ -357,7 +362,8 @@ async fn save_media_edit(
             &params,
         )
         .map_err(|e| e.to_string())?;
-        let fp = format!("{}:{}", detail.size_bytes, detail.modified_at);
+        let fp = photoagent_thumbnails::compute_source_fingerprint(Path::new(&detail.path))
+            .map_err(|e| e.to_string())?;
         let rec = cat
             .lock()
             .map_err(|e| e.to_string())?
@@ -397,12 +403,22 @@ async fn export_edited_copy(
 ) -> Result<String, String> {
     let read_cat = Arc::clone(state.read_conn());
     tauri::async_runtime::spawn_blocking(move || {
-        let detail = read_cat
-            .lock()
-            .map_err(|e| e.to_string())?
-            .media_detail(&media_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Media not found".to_string())?;
+        let (detail, existing_edit) = {
+            let db = read_cat.lock().map_err(|e| e.to_string())?;
+            let detail = db
+                .media_detail(&media_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Media not found".to_string())?;
+            let existing_edit = db.get_media_edit(&media_id).map_err(|e| e.to_string())?;
+            (detail, existing_edit)
+        };
+        if let Some(rec) = existing_edit {
+            photoagent_thumbnails::validate_source_fingerprint(
+                Path::new(&detail.path),
+                &rec.source_fingerprint,
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let out = photoagent_thumbnails::export_edited_copy(
             Path::new(&detail.path),
             Path::new(&dest_dir),
@@ -414,6 +430,108 @@ async fn export_edited_copy(
     })
     .await
     .map_err(|e| format!("Export failed: {e}"))?
+}
+
+#[tauri::command]
+fn list_edit_revisions_cmd(
+    media_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<photoagent_catalogue::EditRevisionRecord>, String> {
+    state
+        .read_conn()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .list_edit_revisions(&media_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn undo_media_edit_cmd(
+    media_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<MediaEditView>, String> {
+    let cat = Arc::clone(&state.catalogue);
+    let preview_dir = state.app_data_dir.join("edit_previews");
+    tauri::async_runtime::spawn_blocking(move || {
+        let (rec, detail) = {
+            let db = cat.lock().map_err(|e| e.to_string())?;
+            let rec = db.undo_media_edit(&media_id).map_err(|e| e.to_string())?;
+            let detail = db.media_detail(&media_id).map_err(|e| e.to_string())?;
+            (rec, detail)
+        };
+        let Some(rec) = rec else { return Ok(None) };
+        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let preview_path = if let Some(d) = detail {
+            photoagent_thumbnails::validate_source_fingerprint(
+                Path::new(&d.path),
+                &rec.source_fingerprint,
+            )
+            .map_err(|e| e.to_string())?;
+            photoagent_thumbnails::render_edit_preview(
+                Path::new(&d.path),
+                &preview_dir,
+                &media_id,
+                &params,
+            )
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        Ok(Some(MediaEditView {
+            params,
+            preview_path,
+            updated_at: rec.updated_at,
+        }))
+    })
+    .await
+    .map_err(|e| format!("Undo edit failed: {e}"))?
+}
+
+#[tauri::command]
+async fn restore_edit_revision_cmd(
+    media_id: String,
+    revision_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<MediaEditView>, String> {
+    let cat = Arc::clone(&state.catalogue);
+    let preview_dir = state.app_data_dir.join("edit_previews");
+    tauri::async_runtime::spawn_blocking(move || {
+        let (rec, detail) = {
+            let db = cat.lock().map_err(|e| e.to_string())?;
+            let rec = db
+                .restore_edit_revision(&media_id, &revision_id)
+                .map_err(|e| e.to_string())?;
+            let detail = db.media_detail(&media_id).map_err(|e| e.to_string())?;
+            (rec, detail)
+        };
+        let Some(rec) = rec else { return Ok(None) };
+        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let preview_path = if let Some(d) = detail {
+            photoagent_thumbnails::validate_source_fingerprint(
+                Path::new(&d.path),
+                &rec.source_fingerprint,
+            )
+            .map_err(|e| e.to_string())?;
+            photoagent_thumbnails::render_edit_preview(
+                Path::new(&d.path),
+                &preview_dir,
+                &media_id,
+                &params,
+            )
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        Ok(Some(MediaEditView {
+            params,
+            preview_path,
+            updated_at: rec.updated_at,
+        }))
+    })
+    .await
+    .map_err(|e| format!("Restore revision failed: {e}"))?
 }
 
 #[tauri::command]
@@ -4022,7 +4140,10 @@ fn main() {
             save_media_edit,
             reset_media_edit,
             export_edited_copy,
-            batch_apply_edit
+            batch_apply_edit,
+            list_edit_revisions_cmd,
+            undo_media_edit_cmd,
+            restore_edit_revision_cmd
         ])
         .build(tauri::generate_context!())
         .expect("build PhotoAgent")

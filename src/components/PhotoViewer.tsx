@@ -4,7 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { isTauriRuntime, tauriApi } from '../lib/tauri';
 import { formatBytes, formatDate } from '../library';
 import { LocationMap } from './LocationMap';
-import type { Album, EditParams, Media, MediaDetail } from '../types';
+import type { Album, EditParams, EditRevisionRecord, Media, MediaDetail } from '../types';
 
 const DEFAULT_EDIT_PARAMS: EditParams = {
   rotate_steps: 0,
@@ -54,6 +54,7 @@ export function PhotoViewer({
   const [editHistory, setEditHistory] = useState<EditParams[]>([DEFAULT_EDIT_PARAMS]);
   const [editHistIdx, setEditHistIdx] = useState(0);
   const [editPreviewPath, setEditPreviewPath] = useState<string | null>(null);
+  const [editRevisions, setEditRevisions] = useState<EditRevisionRecord[]>([]);
   const [editStatus, setEditStatus] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit');
@@ -85,13 +86,21 @@ export function PhotoViewer({
       if (active) setDetail(d);
     });
     setEditStatus('');
-    void tauriApi.getMediaEdit(item.id).then((ev) => {
-      if (!active) return;
-      const p = ev?.params ?? DEFAULT_EDIT_PARAMS;
-      setEditParams(p);
-      setEditHistory([p]);
-      setEditHistIdx(0);
-      setEditPreviewPath(ev?.preview_path ?? null);
+    void tauriApi
+      .getMediaEdit(item.id)
+      .then((ev) => {
+        if (!active) return;
+        const p = ev?.params ?? DEFAULT_EDIT_PARAMS;
+        setEditParams(p);
+        setEditHistory([p]);
+        setEditHistIdx(0);
+        setEditPreviewPath(ev?.preview_path ?? null);
+      })
+      .catch((e) => {
+        if (active) setEditStatus(`Edit disabled: ${String(e)}`);
+      });
+    void tauriApi.listEditRevisions(item.id).then((revs) => {
+      if (active) setEditRevisions(revs);
     });
     return () => {
       active = false;
@@ -204,7 +213,8 @@ export function PhotoViewer({
     try {
       const res = await tauriApi.saveMediaEdit(item.id, editParams);
       setEditPreviewPath(res.preview_path);
-      setEditStatus('Saved non-destructive edit.');
+      setEditRevisions(await tauriApi.listEditRevisions(item.id));
+      setEditStatus('Saved non-destructive edit revision.');
     } catch (e) {
       setEditStatus(`Save failed: ${String(e)}`);
     } finally {
@@ -460,6 +470,32 @@ export function PhotoViewer({
                   <button type="button" className="mini" disabled={editBusy} onClick={() => void saveEdit()}>Save &amp; Preview</button>
                   <button type="button" className="mini secondary" disabled={editBusy} onClick={() => void exportEdit()}>Export Copy…</button>
                 </div>
+                {editRevisions.length > 0 && (
+                  <div style={{ marginTop: 6 }}>
+                    <span className="muted" style={{ fontSize: 11 }}>Saved Revisions ({editRevisions.length})</span>
+                    {editRevisions.slice(0, 5).map((r) => (
+                      <div key={r.revision_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, marginTop: 3 }}>
+                        <span className="muted">{formatDate(r.created_at)}</span>
+                        <button
+                          type="button"
+                          className="mini secondary"
+                          disabled={editBusy}
+                          onClick={() => {
+                            void tauriApi.restoreEditRevision(item.id, r.revision_id).then((res) => {
+                              if (res) {
+                                pushEdit(res.params);
+                                setEditPreviewPath(res.preview_path);
+                                setEditStatus('Restored saved revision.');
+                              }
+                            });
+                          }}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {editStatus && <p className="muted" style={{ fontSize: 11.5 }}>{editStatus}</p>}
               </div>
             ) : inspectorTab === 'location' ? (

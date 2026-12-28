@@ -3,6 +3,7 @@ import type {
   Album,
   CategoryCount,
   EditParams,
+  EditRevisionRecord,
   Folder,
   FolderNodeDetails,
   GeotaggedPoint,
@@ -102,6 +103,12 @@ export const tauriApi = {
     invoke<string>('export_edited_copy', { mediaId, destDir, params }),
   batchApplyEdit: (selection: Record<string, unknown>, params: EditParams) =>
     invoke<number>('batch_apply_edit', { selection, params }),
+  listEditRevisions: (mediaId: string) =>
+    safeInvoke<EditRevisionRecord[]>('list_edit_revisions_cmd', { mediaId }, []),
+  undoMediaEdit: (mediaId: string) =>
+    invoke<MediaEditView | null>('undo_media_edit_cmd', { mediaId }),
+  restoreEditRevision: (mediaId: string, revisionId: string) =>
+    invoke<MediaEditView | null>('restore_edit_revision_cmd', { mediaId, revisionId }),
   runIntelligenceClassification: (runOcr: boolean) =>
     invoke<MediaQueryResult>('run_intelligence_classification', { runOcr }),
   cancelIntelligenceTask: (task: string) =>
