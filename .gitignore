@@ -25,7 +25,7 @@ models/**/*.ort
 *.photoagent-tmp
 logs/
 organiser_journals/
-thumbnails/
+/thumbnails/
 
 # Environment & OS files
 .env
