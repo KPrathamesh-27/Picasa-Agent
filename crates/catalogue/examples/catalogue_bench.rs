@@ -58,7 +58,12 @@ fn main() {
     let tag_items: Vec<(String, Vec<String>)> = media
         .iter()
         .take(2_000)
-        .map(|m| (m.id.to_string(), vec!["Travel".to_owned(), "2024".to_owned()]))
+        .map(|m| {
+            (
+                m.id.to_string(),
+                vec!["Travel".to_owned(), "2024".to_owned()],
+            )
+        })
         .collect();
     cat.save_ai_tags_batch(&tag_items).expect("save tags");
 
@@ -80,7 +85,8 @@ fn main() {
         .collect();
     cat.add_scan(&root_10k, &media_10k).expect("seed 10k");
     let t_rescan = Instant::now();
-    cat.add_scan(&root_10k, &media_10k).expect("rescan 10k unchanged");
+    cat.add_scan(&root_10k, &media_10k)
+        .expect("rescan 10k unchanged");
     println!(
         "10k unchanged incremental rescan: {:.1}ms",
         t_rescan.elapsed().as_secs_f64() * 1000.0
@@ -199,7 +205,8 @@ fn main() {
                     modified_at: None,
                 });
             }
-            wcat.add_scan_batch(&root_stream, &batch).expect("stream batch");
+            wcat.add_scan_batch(&root_stream, &batch)
+                .expect("stream batch");
         }
         wf_w.store(true, std::sync::atomic::Ordering::Release);
     });

@@ -13,16 +13,37 @@ const CLIP_STD: [f32; 3] = [0.26862954, 0.26130258, 0.27577711];
 pub const CLIP_CATEGORIES: &[(&str, &str)] = &[
     ("Family", "a photo of a family together"),
     ("People", "a portrait photo of a person or friends"),
-    ("Celebrations", "a birthday party, wedding, or festival celebration"),
-    ("Travel", "a travel vacation photo of landmarks, beaches, or sightseeing"),
-    ("Nature", "a landscape photo of nature, mountains, trees, sky, or water"),
+    (
+        "Celebrations",
+        "a birthday party, wedding, or festival celebration",
+    ),
+    (
+        "Travel",
+        "a travel vacation photo of landmarks, beaches, or sightseeing",
+    ),
+    (
+        "Nature",
+        "a landscape photo of nature, mountains, trees, sky, or water",
+    ),
     ("Food", "a photo of food, a meal, dinner, or dessert"),
-    ("Architecture", "a photo of buildings, streets, or city architecture"),
+    (
+        "Architecture",
+        "a photo of buildings, streets, or city architecture",
+    ),
     ("Pets", "a photo of a pet dog, cat, or animal"),
-    ("Documents", "a photo of a printed document, book page, or form"),
+    (
+        "Documents",
+        "a photo of a printed document, book page, or form",
+    ),
     ("Receipts", "a photo of a paper receipt, bill, or invoice"),
-    ("Screenshots", "a computer or phone screen screenshot with user interface"),
-    ("Art", "a poster, painting, drawing, or cartoon illustration"),
+    (
+        "Screenshots",
+        "a computer or phone screen screenshot with user interface",
+    ),
+    (
+        "Art",
+        "a poster, painting, drawing, or cartoon illustration",
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -42,11 +63,14 @@ pub fn clip_models_present(dir: &Path) -> bool {
         && dir.join("merges.txt").is_file()
 }
 
-fn load_bpe_encoder(vocab_path: &Path, merges_path: &Path) -> Result<(HashMap<String, i64>, HashMap<(String, String), usize>), String> {
+fn load_bpe_encoder(
+    vocab_path: &Path,
+    merges_path: &Path,
+) -> Result<(HashMap<String, i64>, HashMap<(String, String), usize>), String> {
     let vocab_raw = std::fs::read_to_string(vocab_path)
         .map_err(|e| format!("Failed reading CLIP vocab: {e}"))?;
-    let vocab: HashMap<String, i64> = serde_json::from_str(&vocab_raw)
-        .map_err(|e| format!("Failed parsing CLIP vocab: {e}"))?;
+    let vocab: HashMap<String, i64> =
+        serde_json::from_str(&vocab_raw).map_err(|e| format!("Failed parsing CLIP vocab: {e}"))?;
     let merges_raw = std::fs::read_to_string(merges_path)
         .map_err(|e| format!("Failed reading CLIP merges: {e}"))?;
     let mut ranks = HashMap::new();
@@ -59,10 +83,7 @@ fn load_bpe_encoder(vocab_path: &Path, merges_path: &Path) -> Result<(HashMap<St
     Ok((vocab, ranks))
 }
 
-fn bpe_word(
-    word: &str,
-    ranks: &HashMap<(String, String), usize>,
-) -> Vec<String> {
+fn bpe_word(word: &str, ranks: &HashMap<(String, String), usize>) -> Vec<String> {
     let mut chars: Vec<String> = word.chars().map(|c| c.to_string()).collect();
     if let Some(last) = chars.last_mut() {
         last.push_str("</w>");
@@ -127,7 +148,10 @@ fn encode_clip_prompt(
     (ids, mask)
 }
 
-fn build_clip_vision_session(env: &Environment, dir: &Path) -> Result<(Session, &'static str), String> {
+fn build_clip_vision_session(
+    env: &Environment,
+    dir: &Path,
+) -> Result<(Session, &'static str), String> {
     let fp32 = dir.join("vision_model.onnx");
     if fp32.is_file() {
         let (sess, ep) = crate::gpu_pipeline::build_session_cascade(env, &fp32, None)?;
@@ -139,7 +163,8 @@ fn build_clip_vision_session(env: &Environment, dir: &Path) -> Result<(Session, 
         return Ok((sess, ep.as_str()));
     }
     // int8 quantized CLIP models use CPU integer kernels (DirectML crashes on ConvInteger/MatMulInteger).
-    let sess = crate::gpu_pipeline::build_cpu_session(env, &dir.join("vision_model_quantized.onnx"))?;
+    let sess =
+        crate::gpu_pipeline::build_cpu_session(env, &dir.join("vision_model_quantized.onnx"))?;
     Ok((sess, "CPU-int8"))
 }
 
@@ -158,8 +183,13 @@ impl ClipTagger {
         let env = crate::shared_ort_env()?;
         let (vision, ep) = build_clip_vision_session(env, dir)?;
         let is_directml = ep == "DirectML";
-        tracing::info!(task = "clip_init", ep, "loaded CLIP ViT-B/32 vision session");
-        let mut text = crate::gpu_pipeline::build_cpu_session(env, &dir.join("text_model_quantized.onnx"))?;
+        tracing::info!(
+            task = "clip_init",
+            ep,
+            "loaded CLIP ViT-B/32 vision session"
+        );
+        let mut text =
+            crate::gpu_pipeline::build_cpu_session(env, &dir.join("text_model_quantized.onnx"))?;
         let vision_input = vision
             .inputs()
             .first()
@@ -265,8 +295,12 @@ impl ClipTagger {
         if self.is_directml {
             budget.batch_size = 1;
         }
-        let embs =
-            crate::gpu_pipeline::run_clip_batch(&mut self.vision, &self.vision_input, images, budget);
+        let embs = crate::gpu_pipeline::run_clip_batch(
+            &mut self.vision,
+            &self.vision_input,
+            images,
+            budget,
+        );
         if self.is_directml {
             budget.batch_size = orig_bs;
         }
@@ -282,7 +316,10 @@ impl ClipTagger {
                 (*cat, sim * 100.0)
             })
             .collect();
-        let max_l = logits.iter().map(|(_, l)| *l).fold(f32::NEG_INFINITY, f32::max);
+        let max_l = logits
+            .iter()
+            .map(|(_, l)| *l)
+            .fold(f32::NEG_INFINITY, f32::max);
         let exps: Vec<f32> = logits.iter().map(|(_, l)| (*l - max_l).exp()).collect();
         let sum_exp: f32 = exps.iter().sum::<f32>().max(1e-9);
 

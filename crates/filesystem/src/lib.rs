@@ -243,7 +243,9 @@ pub fn copy_file_verified(
             ));
         }
         #[cfg(windows)]
-        if let (Some(parent), Some(target_name)) = (dst.parent(), dst.file_name().and_then(|n| n.to_str())) {
+        if let (Some(parent), Some(target_name)) =
+            (dst.parent(), dst.file_name().and_then(|n| n.to_str()))
+        {
             if parent.exists() {
                 let target_lower = target_name.to_ascii_lowercase();
                 for entry in fs::read_dir(parent)? {
@@ -251,7 +253,10 @@ pub fn copy_file_verified(
                         if e.file_name().to_string_lossy().to_ascii_lowercase() == target_lower {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::AlreadyExists,
-                                format!("Case-insensitive destination collision: {}", dst.display()),
+                                format!(
+                                    "Case-insensitive destination collision: {}",
+                                    dst.display()
+                                ),
                             ));
                         }
                     }
@@ -767,7 +772,8 @@ mod tests {
         fs::write(&src, b"hello-world-bytes").unwrap();
         let past = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let f = fs::OpenOptions::new().write(true).open(&src).unwrap();
-        f.set_times(fs::FileTimes::new().set_modified(past)).unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(past))
+            .unwrap();
         drop(f);
 
         let dst = dir.path().join("out/Photo.jpg");

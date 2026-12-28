@@ -143,7 +143,8 @@ pub fn build_organise_plan(inputs: &[OrganiseInput]) -> (OrganisePlanSummary, Ve
         let ym = year_month_folder(item.capture_at.or(item.modified_at));
         let cat_raw = item.category.as_deref().unwrap_or("Other");
 
-        let (bucket_dir, primary_label): (PathBuf, String) = if item.mime_type.starts_with("video/") {
+        let (bucket_dir, primary_label): (PathBuf, String) = if item.mime_type.starts_with("video/")
+        {
             (
                 item.root_path.join("Videos").join(&year),
                 "Video".to_owned(),
@@ -191,7 +192,11 @@ pub fn build_organise_plan(inputs: &[OrganiseInput]) -> (OrganisePlanSummary, Ve
                 ),
                 _ => (
                     item.root_path.join("Personal").join(&ym),
-                    if cat_raw == "Other" { "Personal".to_owned() } else { cat_raw.to_owned() },
+                    if cat_raw == "Other" {
+                        "Personal".to_owned()
+                    } else {
+                        cat_raw.to_owned()
+                    },
                 ),
             }
         };
@@ -267,7 +272,8 @@ pub fn execute_file_moves(
                     Ok(_) => {
                         if let Err(e) = std::fs::remove_file(src) {
                             let _ = std::fs::remove_file(dst);
-                            errors.push(format!("Could not remove original {}: {e}", src.display()));
+                            errors
+                                .push(format!("Could not remove original {}: {e}", src.display()));
                         } else {
                             succeeded.push((
                                 id.clone(),
@@ -327,7 +333,10 @@ mod tests {
         assert_eq!(summary.preserved_custom_folders, 1);
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].media_id, "2");
-        assert!(moves[0].proposed_dest.replace('\\', "/").ends_with("Documents & Receipts/2023/receipt.png"));
+        assert!(moves[0]
+            .proposed_dest
+            .replace('\\', "/")
+            .ends_with("Documents & Receipts/2023/receipt.png"));
     }
 
     #[test]

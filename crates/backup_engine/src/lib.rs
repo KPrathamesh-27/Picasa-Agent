@@ -198,16 +198,13 @@ fn compute_relative_dest(item: &BackupSourceItem, layout: ExportLayout) -> PathB
                 .join(&item.filename)
         }
         ExportLayout::ByCategory => {
-            let cat = item
-                .category
-                .as_deref()
-                .unwrap_or_else(|| {
-                    if item.mime_type.starts_with("video/") {
-                        "Videos"
-                    } else {
-                        "Photos"
-                    }
-                });
+            let cat = item.category.as_deref().unwrap_or_else(|| {
+                if item.mime_type.starts_with("video/") {
+                    "Videos"
+                } else {
+                    "Photos"
+                }
+            });
             PathBuf::from(sanitize_component(cat)).join(&item.filename)
         }
     }
@@ -217,7 +214,10 @@ fn deduplicate_path(candidate: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf 
     if used.insert(candidate.clone()) {
         return candidate;
     }
-    let parent = candidate.parent().map(Path::to_path_buf).unwrap_or_default();
+    let parent = candidate
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let stem = candidate
         .file_stem()
         .and_then(|s| s.to_str())
@@ -484,7 +484,9 @@ pub fn execute_plan(
     };
     let final_outcomes = outcomes.into_inner().unwrap();
     let failed_count = failed.load(Ordering::Relaxed);
-    let copied_count = completed.load(Ordering::Relaxed).saturating_sub(failed_count);
+    let copied_count = completed
+        .load(Ordering::Relaxed)
+        .saturating_sub(failed_count);
 
     BackupRunResult {
         job_id: job_id.to_owned(),
@@ -548,7 +550,14 @@ mod tests {
         assert_eq!(plan1.skipped_unchanged, 0);
 
         let control = Arc::new(BackupControl::default());
-        let res1 = execute_plan("job1", &plan1, &dst_root, VerifyMode::Sha256, &control, |_| {});
+        let res1 = execute_plan(
+            "job1",
+            &plan1,
+            &dst_root,
+            VerifyMode::Sha256,
+            &control,
+            |_| {},
+        );
         assert_eq!(res1.copied, 2);
         assert_eq!(res1.failed, 0);
         assert!(dst_root.join("Albums/Family Memories/2023/a.jpg").exists());
@@ -608,8 +617,16 @@ mod tests {
                 category: None,
             },
         ];
-        let plan = build_plan(&items, &dir.path().join("out"), ExportLayout::ByYear, &HashMap::new());
+        let plan = build_plan(
+            &items,
+            &dir.path().join("out"),
+            ExportLayout::ByYear,
+            &HashMap::new(),
+        );
         assert_ne!(plan.items[0].dest_path, plan.items[1].dest_path);
-        assert!(plan.items[1].dest_path.to_string_lossy().contains("img (1).jpg"));
+        assert!(plan.items[1]
+            .dest_path
+            .to_string_lossy()
+            .contains("img (1).jpg"));
     }
 }

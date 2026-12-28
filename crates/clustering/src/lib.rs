@@ -141,7 +141,10 @@ pub fn compute_pair_llr(a: &FaceNode, b: &FaceNode, cfg: &LlrConfig) -> LlrDecis
     let llr_global = alpha_g * (s_g - cfg.center_g);
 
     // 4. Periocular LLR (Scenario 5: beard/mask/glasses rescue)
-    let llr_peri = match (&a.signals.periocular_embedding, &b.signals.periocular_embedding) {
+    let llr_peri = match (
+        &a.signals.periocular_embedding,
+        &b.signals.periocular_embedding,
+    ) {
         (Some(pa), Some(pb)) => {
             let s_p = dot(&l2_normalize(pa), &l2_normalize(pb));
             cfg.weight_peri * cfg.alpha_p * q_min * (s_p - cfg.center_p)
@@ -688,7 +691,13 @@ pub fn cluster_faces_cancellable(
             if s >= cfg.core_merge_threshold {
                 push_edge_exact(
                     &mut cls_heap,
-                    CandidateMerge { sim: s, a: i, gen_a: 0, b: j, gen_b: 0 },
+                    CandidateMerge {
+                        sim: s,
+                        a: i,
+                        gen_a: 0,
+                        b: j,
+                        gen_b: 0,
+                    },
                     &cls_active,
                     &cls_gen,
                     HEAP_STALE_PRUNE_THRESHOLD,
@@ -704,7 +713,9 @@ pub fn cluster_faces_cancellable(
             || !cls_active[cand.b]
             || cand.gen_a != cls_gen[cand.a]
             || cand.gen_b != cls_gen[cand.b]
-            || !clusters[cand.a].media_ids.is_disjoint(&clusters[cand.b].media_ids)
+            || !clusters[cand.a]
+                .media_ids
+                .is_disjoint(&clusters[cand.b].media_ids)
         {
             continue;
         }
@@ -724,7 +735,11 @@ pub fn cluster_faces_cancellable(
             cfg.max_prototypes,
         );
         for &k in &cls_active_ids {
-            if k == cand.a || !clusters[cand.a].media_ids.is_disjoint(&clusters[k].media_ids) {
+            if k == cand.a
+                || !clusters[cand.a]
+                    .media_ids
+                    .is_disjoint(&clusters[k].media_ids)
+            {
                 continue;
             }
             let s = proto_sim(&clusters[cand.a], &clusters[k]);
@@ -833,7 +848,10 @@ pub fn match_against_existing_prototypes(
                 unmatched.push(idx);
             }
         }
-        return IncrementalMatchResult { attached, unmatched };
+        return IncrementalMatchResult {
+            attached,
+            unmatched,
+        };
     }
 
     for (idx, face) in new_faces.iter().enumerate() {
@@ -876,7 +894,10 @@ pub fn match_against_existing_prototypes(
         unmatched.push(idx);
     }
 
-    IncrementalMatchResult { attached, unmatched }
+    IncrementalMatchResult {
+        attached,
+        unmatched,
+    }
 }
 
 /// Finds ambiguous merge suggestions between newly formed clusters and existing people.
@@ -894,7 +915,11 @@ pub fn suggest_merges_with_existing(
             let max_sim = nc
                 .prototypes
                 .iter()
-                .flat_map(|pa| ep.prototypes.iter().map(move |pb| dot(pa, &l2_normalize(pb))))
+                .flat_map(|pa| {
+                    ep.prototypes
+                        .iter()
+                        .map(move |pb| dot(pa, &l2_normalize(pb)))
+                })
                 .fold(f32::NEG_INFINITY, f32::max);
             if max_sim >= cfg.suggest_min_threshold && max_sim < cfg.core_merge_threshold {
                 out.push((nc.person_id, ep.person_id.clone(), max_sim));
@@ -1027,7 +1052,8 @@ mod tests {
             // Stranger -> stays unmatched for new cluster formation
             mk_face("f_bob", "m3", vec![0.0, 1.0, 0.0], true),
         ];
-        let res = match_against_existing_prototypes(&new_faces, &mut existing, &ClusterConfig::default());
+        let res =
+            match_against_existing_prototypes(&new_faces, &mut existing, &ClusterConfig::default());
         assert_eq!(res.attached, vec![("alice".to_string(), 0)]);
         assert_eq!(res.unmatched, vec![1, 2]);
     }
@@ -1045,7 +1071,8 @@ mod tests {
         assert_eq!(res.clusters.len(), 2);
 
         let cancelled = AtomicBool::new(true);
-        let aborted = cluster_faces_cancellable(&faces, &ClusterConfig::default(), Some(&cancelled));
+        let aborted =
+            cluster_faces_cancellable(&faces, &ClusterConfig::default(), Some(&cancelled));
         assert!(aborted.clusters.is_empty());
     }
 
@@ -1099,7 +1126,13 @@ mod tests {
         for j in 1..10 {
             push_edge_exact(
                 &mut test_heap,
-                CandidateMerge { sim: 0.7 + (j as f32) * 0.01, a: 0, gen_a: 0, b: j, gen_b: 0 },
+                CandidateMerge {
+                    sim: 0.7 + (j as f32) * 0.01,
+                    a: 0,
+                    gen_a: 0,
+                    b: j,
+                    gen_b: 0,
+                },
                 &active,
                 &gens,
                 4,

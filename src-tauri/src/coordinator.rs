@@ -65,8 +65,20 @@ impl ResourceCoordinator {
         is_hdd: bool,
         cancel: &AtomicBool,
     ) -> Result<ResourcePermit, String> {
-        let sem = if is_hdd { &self.hdd_slots } else { &self.ssd_slots };
-        acquire_with_cancel(sem, cancel, if is_hdd { "HDD I/O slot" } else { "SSD I/O slot" })
+        let sem = if is_hdd {
+            &self.hdd_slots
+        } else {
+            &self.ssd_slots
+        };
+        acquire_with_cancel(
+            sem,
+            cancel,
+            if is_hdd {
+                "HDD I/O slot"
+            } else {
+                "SSD I/O slot"
+            },
+        )
     }
 }
 
@@ -240,7 +252,10 @@ mod tests {
         assert_eq!(stuck, vec!["classify".to_owned()]);
 
         // New registrations are rejected during shutdown.
-        let err = sup.register("duplicates", Arc::new(AtomicBool::new(false))).err().unwrap();
+        let err = sup
+            .register("duplicates", Arc::new(AtomicBool::new(false)))
+            .err()
+            .unwrap();
         assert!(err.contains("shutting down"));
 
         drop(guard);

@@ -916,16 +916,29 @@ p.status-line {
   color: var(--md-on-primary);
 }
 
-.selection-bar {
+.selection-bar,
+.selection-tray {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 8px 20px;
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
   border-bottom: 1px solid var(--md-outline-variant);
   font-size: 12.5px;
   flex-wrap: wrap;
+}
+
+.selection-tray {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 45;
+  border-radius: 999px;
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--md-shadow);
+  padding: 8px 16px;
 }
 
 /* Virtualized Photo Grid & Floating Date Scrubber */
@@ -2134,4 +2147,82 @@ p.status-line {
   .organiser-designer {
     overflow-y: auto;
   }
+}
+
+/* Milestone C: Filmstrip & Cached OSM Location Map */
+.viewer-filmstrip {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px;
+  background: rgba(12, 14, 18, 0.92);
+  border-top: 1px solid var(--md-outline-variant);
+  overflow-x: auto;
+  justify-content: center;
+}
+
+.filmstrip-item {
+  width: 52px;
+  height: 40px;
+  padding: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: var(--md-surface-container);
+  flex-shrink: 0;
+  font-size: 10px;
+}
+
+.filmstrip-item.active {
+  border-color: var(--md-primary);
+}
+
+.filmstrip-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.location-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.location-map-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.osm-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+}
+
+.osm-tile img,
+.osm-placeholder {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.osm-pin {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ea4335;
+  border: 2px solid #fff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
 }

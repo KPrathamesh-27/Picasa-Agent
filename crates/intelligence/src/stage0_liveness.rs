@@ -78,8 +78,8 @@ pub fn compute_skin_manifold(aligned: &RgbImage) -> (f32, bool) {
     let mean_cr = sum_cr / n;
     let var_cb = ((sum_cb2 / n) - mean_cb.powi(2)).max(0.0);
     let var_cr = ((sum_cr2 / n) - mean_cr.powi(2)).max(0.0);
-    let is_color =
-        (var_cb.sqrt() + var_cr.sqrt()) > 4.0 || ((mean_cb - 128.0).abs() + (mean_cr - 128.0).abs()) > 8.0;
+    let is_color = (var_cb.sqrt() + var_cr.sqrt()) > 4.0
+        || ((mean_cb - 128.0).abs() + (mean_cr - 128.0).abs()) > 8.0;
     let frac = in_manifold as f32 / count as f32;
     (frac, is_color)
 }
@@ -127,8 +127,7 @@ pub fn compute_gradient_and_entropy(aligned: &RgbImage) -> (f32, f32) {
     let mut grad_count = 0usize;
     for y in 1..(h - 1) {
         for x in 1..(w - 1) {
-            let gx = -luma[(y - 1) * w + (x - 1)]
-                + luma[(y - 1) * w + (x + 1)]
+            let gx = -luma[(y - 1) * w + (x - 1)] + luma[(y - 1) * w + (x + 1)]
                 - 2.0 * luma[y * w + (x - 1)]
                 + 2.0 * luma[y * w + (x + 1)]
                 - luma[(y + 1) * w + (x - 1)]
@@ -274,9 +273,7 @@ pub fn check_craniofacial_proportions(landmarks: &[Point2D; 5], yaw_deg: f32) ->
     let mouth_w = ((m_r.x - m_l.x).powi(2) + (m_r.y - m_l.y).powi(2)).sqrt();
     let r_mw = mouth_w / d_eye;
 
-    (0.25..=0.90).contains(&r_ny)
-        && (0.75..=1.60).contains(&r_my)
-        && (0.45..=1.25).contains(&r_mw)
+    (0.25..=0.90).contains(&r_ny) && (0.75..=1.60).contains(&r_my) && (0.45..=1.25).contains(&r_mw)
 }
 
 /// Stage 0 Living-Human Gate combining chrominance, texture sparsity/entropy,
@@ -373,7 +370,10 @@ mod tests {
             }
         }
         let par = compute_radial_fft_par(&img);
-        assert!(par > 3.5, "periodic grid should produce strong radial FFT spike, got {par}");
+        assert!(
+            par > 3.5,
+            "periodic grid should produce strong radial FFT spike, got {par}"
+        );
     }
 
     #[test]

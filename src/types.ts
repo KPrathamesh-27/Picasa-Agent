@@ -12,6 +12,20 @@ export type Media = {
   thumbnail_path: string | null;
   is_favourite: boolean;
   rating: number;
+  is_hidden?: boolean;
+};
+
+export type ThumbnailMetrics = {
+  l1_hits: number;
+  l2_hits: number;
+  l3_decodes: number;
+  dedup_skips: number;
+  cancelled_requests: number;
+  fast_scroll_skips: number;
+  l1_bytes: number;
+  l1_entries: number;
+  avg_decode_us: number;
+  hit_rate: number;
 };
 
 export type MediaDetail = {
@@ -30,11 +44,47 @@ export type MediaDetail = {
   capture_at: number | null;
   gps_lat: number | null;
   gps_lon: number | null;
+  lens_model: string | null;
+  focal_length_mm: number | null;
+  aperture_f: number | null;
+  shutter_speed: string | null;
+  iso: number | null;
   thumbnail_path: string | null;
   is_favourite: boolean;
   rating: number;
   album_ids: string[];
   tags: string[];
+  people: string[];
+};
+
+export type GeotaggedPoint = {
+  id: string;
+  filename: string;
+  gps_lat: number;
+  gps_lon: number;
+  thumbnail_path: string | null;
+};
+
+export type EditParams = {
+  rotate_steps: number;
+  flip_h: boolean;
+  flip_v: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  highlights: number;
+  shadows: number;
+  fill_light: number;
+  grayscale: boolean;
+  auto_contrast: boolean;
+  auto_color: boolean;
+};
+
+export type MediaEditView = {
+  params: EditParams;
+  preview_path: string | null;
+  updated_at: number;
 };
 
 export type Root = {
@@ -168,7 +218,7 @@ export type FaceDetectorAvailability = {
   windows_native: boolean;
 };
 export type SortBy = 'date_desc' | 'date_asc' | 'name_asc' | 'size_desc' | 'type_asc';
-export type FilterPill = 'all' | 'image' | 'video' | 'five_star' | 'last_30';
+export type FilterPill = 'all' | 'image' | 'video' | 'five_star' | 'last_30' | 'geotagged' | 'hidden';
 
 export type ExportLayout = 'preserve_hierarchy' | 'by_year' | 'by_album' | 'by_category';
 export type VerifyMode = 'size' | 'sha256';

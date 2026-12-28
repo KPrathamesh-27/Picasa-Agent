@@ -58,7 +58,10 @@ impl MihIndex {
         let mut bands: [HashMap<u16, Vec<usize>>; 4] = Default::default();
         for (idx, &h) in hashes.iter().enumerate() {
             for (b, table) in bands.iter_mut().enumerate() {
-                table.entry(((h >> (b * 16)) & 0xFFFF) as u16).or_default().push(idx);
+                table
+                    .entry(((h >> (b * 16)) & 0xFFFF) as u16)
+                    .or_default()
+                    .push(idx);
             }
         }
         Self { bands, hashes }
@@ -209,8 +212,12 @@ mod tests {
             ],
             6,
         );
-        assert!(groups.iter().any(|g| g.kind == "exact" && g.media_ids.len() == 2));
-        assert!(groups.iter().any(|g| g.kind == "similar" && g.media_ids.len() == 2));
+        assert!(groups
+            .iter()
+            .any(|g| g.kind == "exact" && g.media_ids.len() == 2));
+        assert!(groups
+            .iter()
+            .any(|g| g.kind == "similar" && g.media_ids.len() == 2));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::{
-    enforce_max_depth, sanitize_folder_segment, year_folder, ConfidenceBand, OrganiseConfig,
-    OrganiseInput, OrganisationStrategy, ProposedFolderNode, ProposedFolderTree,
+    enforce_max_depth, sanitize_folder_segment, year_folder, ConfidenceBand, OrganisationStrategy,
+    OrganiseConfig, OrganiseInput, ProposedFolderNode, ProposedFolderTree,
 };
 use chrono::{DateTime, Datelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -66,7 +66,12 @@ pub fn assess_confidence(item: &OrganiseInput, config: &OrganiseConfig) -> (Conf
     if is_doc_or_screen && has_ocr {
         score = (score + 0.15).min(1.0);
     }
-    if has_faces && matches!(item.category.as_deref(), Some("People" | "Family" | "Celebrations")) {
+    if has_faces
+        && matches!(
+            item.category.as_deref(),
+            Some("People" | "Family" | "Celebrations")
+        )
+    {
         score = (score + 0.10).min(1.0);
     }
 
@@ -214,8 +219,7 @@ pub fn generate_folder_tree(
     let mut active: Vec<&OrganiseInput> = inputs
         .iter()
         .filter(|i| {
-            !tree.excluded_media_ids.contains(&i.media_id)
-                && !protected_media.contains(&i.media_id)
+            !tree.excluded_media_ids.contains(&i.media_id) && !protected_media.contains(&i.media_id)
         })
         .collect();
     active.sort_by(|a, b| a.media_id.cmp(&b.media_id));
@@ -283,7 +287,10 @@ pub fn generate_folder_tree(
             .collect();
         let capped = enforce_max_depth(&sanitized, config.max_depth);
         let rationale = format!("{:?} ({cat}, score {score:.2})", config.strategy);
-        buckets.entry(capped).or_default().push((item, score, rationale));
+        buckets
+            .entry(capped)
+            .or_default()
+            .push((item, score, rationale));
     }
 
     // 4. Materialize non-empty folder nodes deterministically.
@@ -448,7 +455,10 @@ mod tests {
         let t_date = generate_folder_tree("p2", "r1", &inputs, &cfg_date, None);
         assert_ne!(tree_fingerprint(&t1), tree_fingerprint(&t_date));
         // No empty leaf folders created
-        assert!(t_date.nodes.iter().any(|n| n.name == "Undated" && !n.file_ids.is_empty()));
+        assert!(t_date
+            .nodes
+            .iter()
+            .any(|n| n.name == "Undated" && !n.file_ids.is_empty()));
         assert!(!t_date.nodes.iter().any(|n| n.name == "Diwali"));
     }
 
@@ -475,15 +485,14 @@ mod tests {
         prev.set_protected(&prot_id, true).unwrap();
         prev.exclude_files(&["m4".into()]);
 
-        let regen = generate_folder_tree(
-            "p1",
-            "r1",
-            &inputs,
-            &OrganiseConfig::default(),
-            Some(&prev),
-        );
+        let regen =
+            generate_folder_tree("p1", "r1", &inputs, &OrganiseConfig::default(), Some(&prev));
         assert!(regen.excluded_media_ids.contains("m4"));
-        let kept = regen.nodes.iter().find(|n| n.name == "Keep Custom").unwrap();
+        let kept = regen
+            .nodes
+            .iter()
+            .find(|n| n.name == "Keep Custom")
+            .unwrap();
         assert!(kept.is_protected);
         assert_eq!(kept.file_ids, vec!["m1"]);
         // m1 and m4 must not appear in other regenerated nodes

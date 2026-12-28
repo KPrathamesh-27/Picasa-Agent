@@ -18,6 +18,11 @@ pub struct ExifMetadata {
     pub gps_lon: Option<f64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub lens_model: Option<String>,
+    pub focal_length_mm: Option<f64>,
+    pub aperture_f: Option<f64>,
+    pub shutter_speed: Option<String>,
+    pub iso: Option<i64>,
 }
 
 fn parse_exif_datetime(raw: &str) -> Option<i64> {
@@ -79,13 +84,23 @@ pub fn extract_exif(path: &Path) -> ExifMetadata {
         return out;
     };
     if let Some(f) = exif_data.get_field(exif::Tag::Make, exif::In::PRIMARY) {
-        let s = f.display_value().to_string().trim_matches('"').trim().to_owned();
+        let s = f
+            .display_value()
+            .to_string()
+            .trim_matches('"')
+            .trim()
+            .to_owned();
         if !s.is_empty() {
             out.camera_make = Some(s);
         }
     }
     if let Some(f) = exif_data.get_field(exif::Tag::Model, exif::In::PRIMARY) {
-        let s = f.display_value().to_string().trim_matches('"').trim().to_owned();
+        let s = f
+            .display_value()
+            .to_string()
+            .trim_matches('"')
+            .trim()
+            .to_owned();
         if !s.is_empty() {
             out.camera_model = Some(s);
         }
@@ -112,6 +127,50 @@ pub fn extract_exif(path: &Path) -> ExifMetadata {
     }
     if let Some(f) = exif_data.get_field(exif::Tag::GPSLongitude, exif::In::PRIMARY) {
         out.gps_lon = parse_gps_coord(f, lon_neg);
+    }
+    if let Some(f) = exif_data.get_field(exif::Tag::LensModel, exif::In::PRIMARY) {
+        let s = f
+            .display_value()
+            .to_string()
+            .trim_matches('"')
+            .trim()
+            .to_owned();
+        if !s.is_empty() {
+            out.lens_model = Some(s);
+        }
+    }
+    if let Some(f) = exif_data.get_field(exif::Tag::FocalLength, exif::In::PRIMARY) {
+        if let exif::Value::Rational(ref vals) = f.value {
+            if let Some(v) = vals
+                .first()
+                .map(|r| r.to_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+            {
+                out.focal_length_mm = Some((v * 10.0).round() / 10.0);
+            }
+        }
+    }
+    if let Some(f) = exif_data.get_field(exif::Tag::FNumber, exif::In::PRIMARY) {
+        if let exif::Value::Rational(ref vals) = f.value {
+            if let Some(v) = vals
+                .first()
+                .map(|r| r.to_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+            {
+                out.aperture_f = Some((v * 10.0).round() / 10.0);
+            }
+        }
+    }
+    if let Some(f) = exif_data.get_field(exif::Tag::ExposureTime, exif::In::PRIMARY) {
+        let s = f.display_value().with_unit(f).to_string().trim().to_owned();
+        if !s.is_empty() {
+            out.shutter_speed = Some(s);
+        }
+    }
+    if let Some(f) = exif_data.get_field(exif::Tag::PhotographicSensitivity, exif::In::PRIMARY) {
+        if let Some(iso) = f.value.get_uint(0) {
+            out.iso = Some(i64::from(iso));
+        }
     }
     out
 }
@@ -192,12 +251,20 @@ pub fn try_decode_wic_small(bytes: &[u8], max_dim: u32) -> Option<image::RgbImag
         let (nw, nh) = if orig_w <= max_dim && orig_h <= max_dim {
             (orig_w, orig_h)
         } else if orig_w >= orig_h {
-            (max_dim, ((u64::from(orig_h) * u64::from(max_dim)) / u64::from(orig_w)).max(1) as u32)
+            (
+                max_dim,
+                ((u64::from(orig_h) * u64::from(max_dim)) / u64::from(orig_w)).max(1) as u32,
+            )
         } else {
-            (((u64::from(orig_w) * u64::from(max_dim)) / u64::from(orig_h)).max(1) as u32, max_dim)
+            (
+                ((u64::from(orig_w) * u64::from(max_dim)) / u64::from(orig_h)).max(1) as u32,
+                max_dim,
+            )
         };
         let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler.Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant).ok()?;
+        scaler
+            .Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant)
+            .ok()?;
         let converter = factory.CreateFormatConverter().ok()?;
         converter
             .Initialize(
@@ -212,7 +279,9 @@ pub fn try_decode_wic_small(bytes: &[u8], max_dim: u32) -> Option<image::RgbImag
         let stride = nw.checked_mul(3)?;
         let len = (stride as usize).checked_mul(nh as usize)?;
         let mut pixels = vec![0u8; len];
-        converter.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut pixels)
+            .ok()?;
         image::RgbImage::from_raw(nw, nh, pixels)
     }
 }
@@ -240,7 +309,10 @@ mod tests {
 
     #[test]
     fn parses_exif_datetime_string() {
-        assert_eq!(parse_exif_datetime("2025:06:15 12:30:00"), Some(1_749_990_600));
+        assert_eq!(
+            parse_exif_datetime("2025:06:15 12:30:00"),
+            Some(1_749_990_600)
+        );
         assert_eq!(parse_exif_datetime("invalid"), None);
     }
 }

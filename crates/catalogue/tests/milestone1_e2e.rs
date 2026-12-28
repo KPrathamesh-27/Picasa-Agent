@@ -90,7 +90,13 @@ fn folder_filter_ignores_like_wildcards_and_organise_rescan_preserves_albums() {
     image::RgbImage::new(16, 16).save(&img_b).unwrap();
 
     let canonical_root = photoagent_filesystem::canonical_root(&root).unwrap();
-    let scan = scan_read_only_with_options(&canonical_root, &DiscoveryOptions::default(), || true, |_| {}).unwrap();
+    let scan = scan_read_only_with_options(
+        &canonical_root,
+        &DiscoveryOptions::default(),
+        || true,
+        |_| {},
+    )
+    .unwrap();
     let db_path = workspace.path().join("catalogue.sqlite");
     let mut catalogue = Catalogue::open(&db_path).unwrap();
     catalogue.add_scan(&canonical_root, &scan.media).unwrap();
@@ -136,11 +142,17 @@ fn folder_filter_ignores_like_wildcards_and_organise_rescan_preserves_albums() {
 
     // New folder must appear in folders() immediately, and rescan must keep album link.
     let folders = catalogue.folders().unwrap();
-    assert!(folders.iter().any(|f| f.name == "2025" && f.file_count == 1));
+    assert!(folders
+        .iter()
+        .any(|f| f.name == "2025" && f.file_count == 1));
 
-    let rescan =
-        scan_read_only_with_options(&canonical_root, &DiscoveryOptions::default(), || true, |_| {})
-            .unwrap();
+    let rescan = scan_read_only_with_options(
+        &canonical_root,
+        &DiscoveryOptions::default(),
+        || true,
+        |_| {},
+    )
+    .unwrap();
     catalogue.add_scan(&canonical_root, &rescan.media).unwrap();
     let album_items = catalogue
         .media_query(&photoagent_catalogue::MediaQuery {

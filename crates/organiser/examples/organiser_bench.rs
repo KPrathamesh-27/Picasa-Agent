@@ -1,7 +1,7 @@
 use photoagent_filesystem::sha256_file;
 use photoagent_organiser::{
     analyse_library, build_immutable_plan, execute_plan_with_journal, generate_folder_tree,
-    recover_journal, rollback_journal, OrganiseConfig, OrganiseInput, OrganisationStrategy,
+    recover_journal, rollback_journal, OrganisationStrategy, OrganiseConfig, OrganiseInput,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,7 +63,14 @@ fn stats_p50_p95(mut vals: Vec<f64>) -> (f64, f64) {
 
 fn make_synthetic(count: usize) -> Vec<OrganiseInput> {
     let root = PathBuf::from("D:/SyntheticLib");
-    let cats = ["Travel", "Nature", "Food", "Screenshots", "Documents", "Other"];
+    let cats = [
+        "Travel",
+        "Nature",
+        "Food",
+        "Screenshots",
+        "Documents",
+        "Other",
+    ];
     (0..count)
         .map(|i| OrganiseInput {
             media_id: format!("m-{i:06}"),

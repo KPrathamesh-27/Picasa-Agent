@@ -102,5 +102,8 @@ fn migrates_v1_catalogue_to_v9_without_data_loss_and_passes_integrity_check() {
         .unwrap();
     let backup_cat = Catalogue::open_read_only(&backup_path).unwrap();
     assert_eq!(backup_cat.roots().unwrap().len(), 1);
-    assert_eq!(backup_cat.media_detail("m1").unwrap().unwrap().filename, "a.jpg");
+    assert_eq!(
+        backup_cat.media_detail("m1").unwrap().unwrap().filename,
+        "a.jpg"
+    );
 }

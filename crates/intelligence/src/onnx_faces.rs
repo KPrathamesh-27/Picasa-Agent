@@ -21,9 +21,15 @@ pub fn decode_rgb_max_dim(path: &Path, max_dim: u32) -> Option<RgbImage> {
                 return Some(rgb);
             }
             let (nw, nh) = if w >= h {
-                (max_dim, ((u64::from(h) * u64::from(max_dim)) / u64::from(w)).max(1) as u32)
+                (
+                    max_dim,
+                    ((u64::from(h) * u64::from(max_dim)) / u64::from(w)).max(1) as u32,
+                )
             } else {
-                (((u64::from(w) * u64::from(max_dim)) / u64::from(h)).max(1) as u32, max_dim)
+                (
+                    ((u64::from(w) * u64::from(max_dim)) / u64::from(h)).max(1) as u32,
+                    max_dim,
+                )
             };
             return Some(image::imageops::resize(&rgb, nw, nh, FilterType::Triangle));
         }
@@ -162,7 +168,10 @@ impl SimilarityTransform {
         }
         let up = u - self.tx;
         let vp = v - self.ty;
-        Some(((self.a * up + self.b * vp) / det, (-self.b * up + self.a * vp) / det))
+        Some((
+            (self.a * up + self.b * vp) / det,
+            (-self.b * up + self.a * vp) / det,
+        ))
     }
 }
 
@@ -386,7 +395,8 @@ fn save_avatar_and_build_crop(
 ) -> Result<FaceCrop, String> {
     let (img_w, img_h) = (rgb.width(), rgb.height());
     let inner = image::imageops::crop_imm(rgb, x0, y0, bw, bh).to_image();
-    let aligned_112 = image::imageops::resize(&inner, REC_INPUT_SIZE, REC_INPUT_SIZE, FilterType::Triangle);
+    let aligned_112 =
+        image::imageops::resize(&inner, REC_INPUT_SIZE, REC_INPUT_SIZE, FilterType::Triangle);
     let liveness = evaluate_liveness(&aligned_112, None, None);
 
     let pad_x = bw / 5;
@@ -557,12 +567,17 @@ impl UltraLightEngine {
         })
     }
 
-    pub fn detect(&mut self, rgb: &RgbImage, score_thresh: f32) -> Result<Vec<ScrfdDetection>, String> {
+    pub fn detect(
+        &mut self,
+        rgb: &RgbImage,
+        score_thresh: f32,
+    ) -> Result<Vec<ScrfdDetection>, String> {
         let (orig_w, orig_h) = (rgb.width(), rgb.height());
         if orig_w == 0 || orig_h == 0 {
             return Ok(Vec::new());
         }
-        let resized = image::imageops::resize(rgb, ULTRA_LIGHT_W, ULTRA_LIGHT_H, FilterType::Triangle);
+        let resized =
+            image::imageops::resize(rgb, ULTRA_LIGHT_W, ULTRA_LIGHT_H, FilterType::Triangle);
         let (w, h) = (ULTRA_LIGHT_W as usize, ULTRA_LIGHT_H as usize);
         let plane = w * h;
         let mut blob = vec![0.0_f32; 3 * plane];
@@ -595,7 +610,9 @@ impl UltraLightEngine {
             }
         }
         let (Some(sc), Some(bx)) = (scores, boxes) else {
-            return Err("Unexpected Ultra-Light ONNX output shapes (expected [1,N,2] and [1,N,4])".into());
+            return Err(
+                "Unexpected Ultra-Light ONNX output shapes (expected [1,N,2] and [1,N,4])".into(),
+            );
         };
         Ok(decode_ultra_light_outputs(
             &sc,
@@ -738,7 +755,12 @@ impl PyramidBoxEngine {
         }
         // PyramidBox (VGG-16 / S3FD backbone) uses BGR order with ImageNet/VOC mean [104, 117, 123].
         let s = PYRAMIDBOX_INPUT_SIZE as usize;
-        let resized = image::imageops::resize(rgb, PYRAMIDBOX_INPUT_SIZE, PYRAMIDBOX_INPUT_SIZE, FilterType::Triangle);
+        let resized = image::imageops::resize(
+            rgb,
+            PYRAMIDBOX_INPUT_SIZE,
+            PYRAMIDBOX_INPUT_SIZE,
+            FilterType::Triangle,
+        );
         let plane = s * s;
         let mut blob = vec![0.0_f32; 3 * plane];
         for y in 0..s {
@@ -1026,9 +1048,14 @@ impl OnnxFaceEngine {
             return Ok(Vec::new());
         }
         let s_size = DET_INPUT_SIZE as usize;
-        let det_scale = (DET_INPUT_SIZE as f32 / orig_w as f32).min(DET_INPUT_SIZE as f32 / orig_h as f32);
-        let new_w = (orig_w as f32 * det_scale).round().clamp(1.0, DET_INPUT_SIZE as f32) as u32;
-        let new_h = (orig_h as f32 * det_scale).round().clamp(1.0, DET_INPUT_SIZE as f32) as u32;
+        let det_scale =
+            (DET_INPUT_SIZE as f32 / orig_w as f32).min(DET_INPUT_SIZE as f32 / orig_h as f32);
+        let new_w = (orig_w as f32 * det_scale)
+            .round()
+            .clamp(1.0, DET_INPUT_SIZE as f32) as u32;
+        let new_h = (orig_h as f32 * det_scale)
+            .round()
+            .clamp(1.0, DET_INPUT_SIZE as f32) as u32;
 
         let resized = image::imageops::resize(rgb, new_w, new_h, FilterType::Triangle);
 
@@ -1082,7 +1109,16 @@ impl OnnxFaceEngine {
         let mut dets = Vec::new();
         for (slot, stride) in [8_usize, 16, 32].into_iter().enumerate() {
             if let (Some(ref sc), Some(ref bb), Some(ref kp)) = buckets[slot] {
-                decode_scrfd_stride(stride, sc, bb, kp, s_size, det_scale, score_thresh, &mut dets);
+                decode_scrfd_stride(
+                    stride,
+                    sc,
+                    bb,
+                    kp,
+                    s_size,
+                    det_scale,
+                    score_thresh,
+                    &mut dets,
+                );
             }
         }
         Ok(nms(dets, DEFAULT_NMS_IOU_THRESH))

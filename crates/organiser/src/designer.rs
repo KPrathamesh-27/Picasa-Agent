@@ -220,7 +220,11 @@ pub fn analyse_library(inputs: &[OrganiseInput]) -> LibraryAnalysisReport {
     }
 
     let duplicate_group_count = dup_groups.values().filter(|&&c| c > 1).count();
-    let duplicate_extra_files: usize = dup_groups.values().filter(|&&c| c > 1).map(|&c| c - 1).sum();
+    let duplicate_extra_files: usize = dup_groups
+        .values()
+        .filter(|&&c| c > 1)
+        .map(|&c| c - 1)
+        .sum();
 
     // Group items with timestamps into coarse 24h event/travel clusters when >= 4 files share a day.
     let mut dated: Vec<&OrganiseInput> = inputs
@@ -361,7 +365,11 @@ pub struct ProposedFolderTree {
 }
 
 impl ProposedFolderTree {
-    pub fn new(plan_id: impl Into<String>, root_id: impl Into<String>, strategy: OrganisationStrategy) -> Self {
+    pub fn new(
+        plan_id: impl Into<String>,
+        root_id: impl Into<String>,
+        strategy: OrganisationStrategy,
+    ) -> Self {
         Self {
             plan_id: plan_id.into(),
             root_id: root_id.into(),
@@ -465,7 +473,11 @@ impl ProposedFolderTree {
         Ok(())
     }
 
-    pub fn move_folder(&mut self, folder_id: &str, new_parent_id: Option<String>) -> Result<(), String> {
+    pub fn move_folder(
+        &mut self,
+        folder_id: &str,
+        new_parent_id: Option<String>,
+    ) -> Result<(), String> {
         if let Some(ref pid) = new_parent_id {
             if self.is_descendant(pid, folder_id) {
                 return Err("Cannot move folder into itself or a descendant".into());
@@ -532,14 +544,19 @@ impl ProposedFolderTree {
     ) -> Result<Vec<String>, String> {
         let mut created = Vec::new();
         for (name, fids) in groups {
-            let child_id = self.create_folder(Some(folder_id.to_owned()), &name, "Split category")?;
+            let child_id =
+                self.create_folder(Some(folder_id.to_owned()), &name, "Split category")?;
             self.move_files(&fids, &child_id)?;
             created.push(child_id);
         }
         Ok(created)
     }
 
-    pub fn move_files(&mut self, media_ids: &[String], target_folder_id: &str) -> Result<(), String> {
+    pub fn move_files(
+        &mut self,
+        media_ids: &[String],
+        target_folder_id: &str,
+    ) -> Result<(), String> {
         if !self.nodes.iter().any(|n| n.id == target_folder_id) {
             return Err(format!("Target folder '{target_folder_id}' not found"));
         }
@@ -675,15 +692,19 @@ pub enum TreeMutationOp {
     },
 }
 
-pub fn apply_tree_mutation(tree: &mut ProposedFolderTree, op: TreeMutationOp) -> Result<(), String> {
+pub fn apply_tree_mutation(
+    tree: &mut ProposedFolderTree,
+    op: TreeMutationOp,
+) -> Result<(), String> {
     match op {
         TreeMutationOp::CreateFolder { parent_id, name } => {
             tree.create_folder(parent_id, &name, "User created")?;
             Ok(())
         }
-        TreeMutationOp::RenameFolder { folder_id, new_name } => {
-            tree.rename_folder(&folder_id, &new_name)
-        }
+        TreeMutationOp::RenameFolder {
+            folder_id,
+            new_name,
+        } => tree.rename_folder(&folder_id, &new_name),
         TreeMutationOp::DeleteEmptyFolder { folder_id } => tree.delete_empty_folder(&folder_id),
         TreeMutationOp::MoveFolder {
             folder_id,
@@ -725,7 +746,13 @@ mod tests {
         assert_eq!(sanitize_folder_segment("Goa: Trip?.. "), "Goa_ Trip_");
         assert_eq!(sanitize_folder_segment("Diwali 🪔"), "Diwali 🪔");
         let capped = enforce_max_depth(
-            &["2024".into(), "Travel".into(), "India".into(), "MH".into(), "Ellora".into()],
+            &[
+                "2024".into(),
+                "Travel".into(),
+                "India".into(),
+                "MH".into(),
+                "Ellora".into(),
+            ],
             4,
         );
         assert_eq!(capped, vec!["2024", "Travel", "India", "MH - Ellora"]);
@@ -744,7 +771,9 @@ mod tests {
     fn tree_mutations_prevent_cycles_collisions_and_protect_folders() {
         let mut tree = ProposedFolderTree::new("p1", "r1", OrganisationStrategy::FullyAiGenerated);
         let travel = tree.create_folder(None, "Travel", "AI").unwrap();
-        let goa = tree.create_folder(Some(travel.clone()), "Goa", "AI").unwrap();
+        let goa = tree
+            .create_folder(Some(travel.clone()), "Goa", "AI")
+            .unwrap();
         assert!(tree.create_folder(None, "travel", "dup").is_err());
         assert!(tree.move_folder(&travel, Some(goa.clone())).is_err());
         tree.move_files(&["m1".into(), "m2".into()], &goa).unwrap();
@@ -752,7 +781,13 @@ mod tests {
         tree.set_protected(&goa, true).unwrap();
         assert!(tree.merge_folders(&goa, &travel).is_err());
         tree.set_uncertain_default(&travel).unwrap();
-        assert!(tree.nodes.iter().find(|n| n.id == travel).unwrap().is_uncertain_default);
+        assert!(
+            tree.nodes
+                .iter()
+                .find(|n| n.id == travel)
+                .unwrap()
+                .is_uncertain_default
+        );
     }
 
     #[test]
@@ -790,6 +825,9 @@ mod tests {
         assert_eq!(rep.duplicate_group_count, 1);
         assert_eq!(rep.duplicate_extra_files, 1);
         assert!(rep.issues.iter().any(|i| i.kind == IssueKind::RootDump));
-        assert!(rep.issues.iter().any(|i| i.kind == IssueKind::GenericDumpFolder));
+        assert!(rep
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::GenericDumpFolder));
     }
 }

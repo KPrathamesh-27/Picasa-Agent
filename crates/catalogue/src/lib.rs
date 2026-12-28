@@ -51,6 +51,7 @@ pub struct MediaView {
     pub thumbnail_path: Option<String>,
     pub is_favourite: bool,
     pub rating: i64,
+    pub is_hidden: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,11 +71,36 @@ pub struct MediaDetail {
     pub capture_at: Option<i64>,
     pub gps_lat: Option<f64>,
     pub gps_lon: Option<f64>,
+    pub lens_model: Option<String>,
+    pub focal_length_mm: Option<f64>,
+    pub aperture_f: Option<f64>,
+    pub shutter_speed: Option<String>,
+    pub iso: Option<i64>,
     pub thumbnail_path: Option<String>,
     pub is_favourite: bool,
     pub rating: i64,
     pub album_ids: Vec<String>,
     pub tags: Vec<String>,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GeotaggedPoint {
+    pub id: String,
+    pub filename: String,
+    pub gps_lat: f64,
+    pub gps_lon: f64,
+    pub thumbnail_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaEditRecord {
+    pub media_id: String,
+    pub schema_version: u32,
+    pub source_fingerprint: String,
+    pub edit_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,6 +142,9 @@ pub struct MediaQuery {
     pub folder_path: Option<String>,
     pub album_id: Option<String>,
     pub favourites_only: Option<bool>,
+    pub geotagged_only: Option<bool>,
+    pub hidden_only: Option<bool>,
+    pub include_hidden: Option<bool>,
     pub media_kind: Option<String>,
     pub category: Option<String>,
     pub person_id: Option<String>,
@@ -297,6 +326,17 @@ fn build_media_filter_sql(q: &MediaQuery) -> (String, Vec<String>, Vec<Value>) {
     }
     if q.favourites_only.unwrap_or(false) {
         clauses.push("COALESCE(mf.is_favourite, 0) = 1".to_owned());
+    }
+    if q.geotagged_only.unwrap_or(false) {
+        clauses.push("mm.gps_lat IS NOT NULL AND mm.gps_lon IS NOT NULL".to_owned());
+    }
+    if q.hidden_only.unwrap_or(false) {
+        clauses.push("mf.is_hidden = 1".to_owned());
+    } else if !q.include_hidden.unwrap_or(false) {
+        clauses.push(
+            "NOT EXISTS (SELECT 1 FROM media_flags mf_h WHERE mf_h.media_id = m.id AND mf_h.is_hidden = 1)"
+                .to_owned(),
+        );
     }
     if let Some(ref kind) = q.media_kind {
         if kind == "image" {
@@ -576,6 +616,70 @@ impl Catalogue {
             tx.execute("INSERT OR IGNORE INTO schema_migrations VALUES(9)", [])?;
             tx.commit()?;
         }
+        if version < 10 {
+            let has_hidden: bool = self
+                .conn
+                .prepare("PRAGMA table_info(media_flags)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|col| col == "is_hidden");
+            if !has_hidden {
+                self.conn.execute_batch(
+                    "ALTER TABLE media_flags ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            self.conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS ix_media_flags_hidden_fav_rating ON media_flags(is_hidden, is_favourite, rating);
+                 CREATE INDEX IF NOT EXISTS ix_media_meta_gps ON media_metadata(gps_lat, gps_lon) WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL;
+                 INSERT OR IGNORE INTO schema_migrations VALUES(10);",
+            )?;
+        }
+        if version < 11 {
+            let existing_cols: std::collections::HashSet<String> = self
+                .conn
+                .prepare("PRAGMA table_info(media_metadata)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            for (col, ddl) in [
+                (
+                    "lens_model",
+                    "ALTER TABLE media_metadata ADD COLUMN lens_model TEXT;",
+                ),
+                (
+                    "focal_length_mm",
+                    "ALTER TABLE media_metadata ADD COLUMN focal_length_mm REAL;",
+                ),
+                (
+                    "aperture_f",
+                    "ALTER TABLE media_metadata ADD COLUMN aperture_f REAL;",
+                ),
+                (
+                    "shutter_speed",
+                    "ALTER TABLE media_metadata ADD COLUMN shutter_speed TEXT;",
+                ),
+                ("iso", "ALTER TABLE media_metadata ADD COLUMN iso INTEGER;"),
+            ] {
+                if !existing_cols.contains(col) {
+                    self.conn.execute_batch(ddl)?;
+                }
+            }
+            self.conn
+                .execute_batch("INSERT OR IGNORE INTO schema_migrations VALUES(11);")?;
+        }
+        if version < 12 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS media_edits (
+                    media_id TEXT PRIMARY KEY REFERENCES media_files(id),
+                    schema_version INTEGER NOT NULL,
+                    source_fingerprint TEXT NOT NULL,
+                    edit_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT OR IGNORE INTO schema_migrations VALUES(12);",
+            )?;
+        }
         Ok(())
     }
 
@@ -699,12 +803,15 @@ impl Catalogue {
                 )?;
                 let mut del_face = tx.prepare("DELETE FROM face_detections WHERE media_id=?")?;
                 let mut del_cls = tx.prepare("DELETE FROM classifications WHERE media_id=?")?;
-                let mut del_dup = tx.prepare("DELETE FROM duplicate_group_items WHERE media_id=?")?;
+                let mut del_dup =
+                    tx.prepare("DELETE FROM duplicate_group_items WHERE media_id=?")?;
                 let mut del_ocr = tx.prepare("DELETE FROM ocr_text WHERE media_id=?")?;
-                let mut del_face_scan = tx.prepare("DELETE FROM media_face_scans WHERE media_id=?")?;
+                let mut del_face_scan =
+                    tx.prepare("DELETE FROM media_face_scans WHERE media_id=?")?;
                 let mut del_org = tx.prepare("DELETE FROM organise_plans WHERE media_id=?")?;
                 let mut del_bak = tx.prepare("DELETE FROM backup_items WHERE media_id=?")?;
-                let mut del_manifest = tx.prepare("DELETE FROM backup_manifest WHERE media_id=?")?;
+                let mut del_manifest =
+                    tx.prepare("DELETE FROM backup_manifest WHERE media_id=?")?;
                 let mut del_flags = tx.prepare("DELETE FROM media_flags WHERE media_id=?")?;
                 let mut del_file = tx.prepare("DELETE FROM media_files WHERE id=?")?;
                 for (_, (stale_id, _, _)) in existing {
@@ -742,9 +849,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn ensure_root(&self, root_path: &Path) -> Result<String, Error> {
         let root_id =
             Uuid::new_v5(&Uuid::NAMESPACE_URL, root_path.to_string_lossy().as_bytes()).to_string();
@@ -757,7 +861,11 @@ impl Catalogue {
     }
 
     /// Streaming batch upsert: preserves existing `media_files.id` and all user/AI annotations.
-    pub fn add_scan_batch(&mut self, root_path: &Path, media: &[ScannedMedia]) -> Result<(), Error> {
+    pub fn add_scan_batch(
+        &mut self,
+        root_path: &Path,
+        media: &[ScannedMedia],
+    ) -> Result<(), Error> {
         if media.is_empty() {
             return Ok(());
         }
@@ -815,9 +923,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     /// Reconciles missing files and folder counts ONLY after a complete, uncancelled scan.
     pub fn reconcile_root_after_scan(
         &mut self,
@@ -833,7 +938,8 @@ impl Catalogue {
             std::collections::HashMap::new();
         folder_paths.insert(root_path.to_string_lossy().into_owned());
         {
-            let mut stmt = tx.prepare("SELECT id, path, size_bytes FROM media_files WHERE root_id=?")?;
+            let mut stmt =
+                tx.prepare("SELECT id, path, size_bytes FROM media_files WHERE root_id=?")?;
             let mut rows = stmt.query([&root_id])?;
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
@@ -930,9 +1036,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn remove_root(&mut self, root_id: &str) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -1010,9 +1113,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn start_scan_session(&self, root_id: &str) -> Result<String, Error> {
         let id = Uuid::new_v4().to_string();
@@ -1095,9 +1195,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn remove_thumbnails_by_paths(
         &mut self,
         paths: &[std::path::PathBuf],
@@ -1132,9 +1229,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn roots(&self) -> Result<Vec<RootView>, Error> {
         let mut s = self.conn.prepare(
@@ -1214,7 +1308,7 @@ impl Catalogue {
                         let i1 = bind_vals.len() + 1;
                         let i2 = bind_vals.len() + 2;
                         clauses.push(format!(
-                            "(COALESCE(m.sort_at, 0) < ?{i1} OR (COALESCE(m.sort_at, 0) = ?{i1} AND m.id < ?{i2}))"
+                            "(m.sort_at < ?{i1} OR (m.sort_at = ?{i1} AND m.id < ?{i2}))"
                         ));
                         bind_vals.push(Value::Integer(cs));
                         bind_vals.push(Value::Text(cid.clone()));
@@ -1226,7 +1320,7 @@ impl Catalogue {
                         let i1 = bind_vals.len() + 1;
                         let i2 = bind_vals.len() + 2;
                         clauses.push(format!(
-                            "(COALESCE(m.sort_at, 0) > ?{i1} OR (COALESCE(m.sort_at, 0) = ?{i1} AND m.id > ?{i2}))"
+                            "(m.sort_at > ?{i1} OR (m.sort_at = ?{i1} AND m.id > ?{i2}))"
                         ));
                         bind_vals.push(Value::Integer(cs));
                         bind_vals.push(Value::Text(cid.clone()));
@@ -1281,11 +1375,11 @@ impl Catalogue {
         };
 
         let order_sql = match q.sort_by.as_deref() {
-            Some("date_asc") => "COALESCE(m.sort_at, 0) ASC, m.id ASC",
+            Some("date_asc") => "m.sort_at ASC, m.id ASC",
             Some("name_asc") => "m.filename COLLATE NOCASE ASC, m.id ASC",
             Some("size_desc") => "COALESCE(m.size_bytes, 0) DESC, m.id DESC",
             Some("type_asc") => "m.mime_type ASC, m.filename COLLATE NOCASE ASC, m.id ASC",
-            _ => "COALESCE(m.sort_at, 0) DESC, m.id DESC",
+            _ => "m.sort_at DESC, m.id DESC",
         };
 
         let limit = q.limit.unwrap_or(5_000);
@@ -1300,7 +1394,7 @@ impl Catalogue {
         };
 
         let sql = format!(
-            "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,mm.width,mm.height,COALESCE(m.modified_at,0),m.sort_at,mm.capture_at,t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0)
+            "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,mm.width,mm.height,COALESCE(m.modified_at,0),m.sort_at,mm.capture_at,t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0),COALESCE(mf.is_hidden,0)
              FROM media_files m
              {joins_sql}
              {where_sql}
@@ -1325,6 +1419,7 @@ impl Catalogue {
                     thumbnail_path: r.get(10)?,
                     is_favourite: r.get::<_, i64>(11)? != 0,
                     rating: r.get(12)?,
+                    is_hidden: r.get::<_, i64>(13)? != 0,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1337,6 +1432,7 @@ impl Catalogue {
             .query_row(
                 "SELECT m.id,m.path,m.filename,m.mime_type,m.size_bytes,m.created_at,COALESCE(m.modified_at,0),
                         mm.width,mm.height,mm.orientation,mm.camera_make,mm.camera_model,mm.capture_at,mm.gps_lat,mm.gps_lon,
+                        mm.lens_model,mm.focal_length_mm,mm.aperture_f,mm.shutter_speed,mm.iso,
                         t.path,COALESCE(mf.is_favourite,0),COALESCE(mf.rating,0)
                  FROM media_files m
                  LEFT JOIN media_metadata mm ON mm.media_id=m.id
@@ -1361,11 +1457,17 @@ impl Catalogue {
                         capture_at: r.get(12)?,
                         gps_lat: r.get(13)?,
                         gps_lon: r.get(14)?,
-                        thumbnail_path: r.get(15)?,
-                        is_favourite: r.get::<_, i64>(16)? != 0,
-                        rating: r.get(17)?,
+                        lens_model: r.get(15)?,
+                        focal_length_mm: r.get(16)?,
+                        aperture_f: r.get(17)?,
+                        shutter_speed: r.get(18)?,
+                        iso: r.get(19)?,
+                        thumbnail_path: r.get(20)?,
+                        is_favourite: r.get::<_, i64>(21)? != 0,
+                        rating: r.get(22)?,
                         album_ids: Vec::new(),
                         tags: Vec::new(),
+                        people: Vec::new(),
                     })
                 },
             )
@@ -1383,6 +1485,15 @@ impl Catalogue {
             "SELECT t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=? ORDER BY t.name",
         )?;
         d.tags = ts_stmt
+            .query_map([media_id], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        let mut p_stmt = self.conn.prepare(
+            "SELECT DISTINCT COALESCE(p.name, 'Cluster ' || substr(fd.person_id, 1, 6))
+             FROM face_detections fd
+             LEFT JOIN people p ON p.id=fd.person_id
+             WHERE fd.media_id=? AND fd.person_id IS NOT NULL",
+        )?;
+        d.people = p_stmt
             .query_map([media_id], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(Some(d))
@@ -1434,6 +1545,53 @@ impl Catalogue {
         Ok(())
     }
 
+    pub fn update_extended_exif(
+        &self,
+        media_id: &str,
+        lens_model: Option<&str>,
+        focal_length_mm: Option<f64>,
+        aperture_f: Option<f64>,
+        shutter_speed: Option<&str>,
+        iso: Option<i64>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO media_metadata(media_id,lens_model,focal_length_mm,aperture_f,shutter_speed,iso)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(media_id) DO UPDATE SET
+                lens_model=COALESCE(excluded.lens_model,media_metadata.lens_model),
+                focal_length_mm=COALESCE(excluded.focal_length_mm,media_metadata.focal_length_mm),
+                aperture_f=COALESCE(excluded.aperture_f,media_metadata.aperture_f),
+                shutter_speed=COALESCE(excluded.shutter_speed,media_metadata.shutter_speed),
+                iso=COALESCE(excluded.iso,media_metadata.iso)",
+            params![media_id, lens_model, focal_length_mm, aperture_f, shutter_speed, iso],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_geotagged_media(&self, limit: i64) -> Result<Vec<GeotaggedPoint>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id,m.filename,mm.gps_lat,mm.gps_lon,t.path
+             FROM media_metadata mm
+             JOIN media_files m ON m.id=mm.media_id
+             LEFT JOIN thumbnails t ON t.media_id=m.id
+             WHERE mm.gps_lat IS NOT NULL AND mm.gps_lon IS NOT NULL
+             ORDER BY m.sort_at DESC
+             LIMIT ?",
+        )?;
+        let rows = stmt
+            .query_map([limit], |r| {
+                Ok(GeotaggedPoint {
+                    id: r.get(0)?,
+                    filename: r.get(1)?,
+                    gps_lat: r.get(2)?,
+                    gps_lon: r.get(3)?,
+                    thumbnail_path: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn set_favourite(&self, media_id: &str, is_favourite: bool) -> Result<(), Error> {
         let fav = if is_favourite { 1 } else { 0 };
         self.conn.execute(
@@ -1456,10 +1614,208 @@ impl Catalogue {
 
     pub fn favourites_count(&self) -> Result<i64, Error> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM media_flags WHERE is_favourite=1",
+            "SELECT COUNT(*) FROM media_flags WHERE is_favourite=1 AND is_hidden=0",
             [],
             |r| r.get(0),
         )?)
+    }
+
+    pub fn hidden_count(&self) -> Result<i64, Error> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM media_flags WHERE is_hidden=1",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn get_media_edit(&self, media_id: &str) -> Result<Option<MediaEditRecord>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at
+                 FROM media_edits WHERE media_id=?",
+                [media_id],
+                |r| {
+                    Ok(MediaEditRecord {
+                        media_id: r.get(0)?,
+                        schema_version: r.get::<_, i64>(1)? as u32,
+                        source_fingerprint: r.get(2)?,
+                        edit_json: r.get(3)?,
+                        created_at: r.get(4)?,
+                        updated_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn upsert_media_edit(
+        &self,
+        media_id: &str,
+        schema_version: u32,
+        source_fingerprint: &str,
+        edit_json: &str,
+    ) -> Result<MediaEditRecord, Error> {
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(media_id) DO UPDATE SET
+                schema_version=excluded.schema_version,
+                source_fingerprint=excluded.source_fingerprint,
+                edit_json=excluded.edit_json,
+                updated_at=excluded.updated_at",
+            params![media_id, i64::from(schema_version), source_fingerprint, edit_json, now, now],
+        )?;
+        Ok(self.get_media_edit(media_id)?.unwrap())
+    }
+
+    pub fn delete_media_edit(&self, media_id: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM media_edits WHERE media_id=?", [media_id])?;
+        Ok(())
+    }
+
+    pub fn batch_apply_media_edit(
+        &mut self,
+        selection: &SelectionDescriptor,
+        schema_version: u32,
+        edit_json: &str,
+    ) -> Result<usize, Error> {
+        let now = ts(Some(SystemTime::now())).unwrap_or(0);
+        match selection {
+            SelectionDescriptor::Explicit { ids } => {
+                if ids.is_empty() {
+                    return Ok(0);
+                }
+                let tx = self.conn.transaction()?;
+                let mut changed = 0usize;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at)
+                         SELECT m.id, ?2, COALESCE(CAST(m.modified_at AS TEXT), ''), ?3, ?4, ?4
+                         FROM media_files m
+                         WHERE m.id=?1 AND m.mime_type LIKE 'image/%'
+                         ON CONFLICT(media_id) DO UPDATE SET
+                            schema_version=excluded.schema_version,
+                            edit_json=excluded.edit_json,
+                            updated_at=excluded.updated_at",
+                    )?;
+                    for id in ids {
+                        changed += stmt.execute(params![id, i64::from(schema_version), edit_json, now])?;
+                    }
+                }
+                tx.commit()?;
+                Ok(changed)
+            }
+            SelectionDescriptor::AllMatching { query, excluded_ids } => {
+                let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
+                clauses.push("m.mime_type LIKE 'image/%'".to_owned());
+                let tx = self.conn.transaction()?;
+                if !excluded_ids.is_empty() {
+                    tx.execute_batch(
+                        "CREATE TEMP TABLE IF NOT EXISTS _sel_excluded(id TEXT PRIMARY KEY);
+                         DELETE FROM _sel_excluded;",
+                    )?;
+                    let mut ex = tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id) VALUES(?)")?;
+                    for id in excluded_ids {
+                        ex.execute([id])?;
+                    }
+                    clauses.push("m.id NOT IN (SELECT id FROM _sel_excluded)".to_owned());
+                }
+                let where_sql = format!("WHERE {}", clauses.join(" AND "));
+                let sv_idx = bind_vals.len() + 1;
+                let ej_idx = bind_vals.len() + 2;
+                let now_idx = bind_vals.len() + 3;
+                bind_vals.push(Value::Integer(i64::from(schema_version)));
+                bind_vals.push(Value::Text(edit_json.to_owned()));
+                bind_vals.push(Value::Integer(now));
+                let sql = format!(
+                    "INSERT INTO media_edits(media_id,schema_version,source_fingerprint,edit_json,created_at,updated_at)
+                     SELECT m.id, ?{sv_idx}, COALESCE(CAST(m.modified_at AS TEXT), ''), ?{ej_idx}, ?{now_idx}, ?{now_idx}
+                     FROM media_files m
+                     {joins_sql}
+                     {where_sql}
+                     ON CONFLICT(media_id) DO UPDATE SET
+                        schema_version=excluded.schema_version,
+                        edit_json=excluded.edit_json,
+                        updated_at=excluded.updated_at"
+                );
+                let changed = tx.execute(&sql, rusqlite::params_from_iter(bind_vals))?;
+                if !excluded_ids.is_empty() {
+                    let _ = tx.execute("DELETE FROM _sel_excluded", []);
+                }
+                tx.commit()?;
+                Ok(changed)
+            }
+        }
+    }
+
+    pub fn set_hidden_selection(
+        &mut self,
+        selection: &SelectionDescriptor,
+        is_hidden: bool,
+    ) -> Result<usize, Error> {
+        let h_val = if is_hidden { 1i64 } else { 0i64 };
+        match selection {
+            SelectionDescriptor::Explicit { ids } => {
+                if ids.is_empty() {
+                    return Ok(0);
+                }
+                let tx = self.conn.transaction()?;
+                let mut changed = 0usize;
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT INTO media_flags(media_id,is_favourite,rating,is_hidden)VALUES(?,0,0,?)
+                         ON CONFLICT(media_id) DO UPDATE SET is_hidden=excluded.is_hidden",
+                    )?;
+                    for id in ids {
+                        changed += stmt.execute(params![id, h_val])?;
+                    }
+                }
+                tx.commit()?;
+                Ok(changed)
+            }
+            SelectionDescriptor::AllMatching {
+                query,
+                excluded_ids,
+            } => {
+                let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
+                let tx = self.conn.transaction()?;
+                if !excluded_ids.is_empty() {
+                    tx.execute_batch(
+                        "CREATE TEMP TABLE IF NOT EXISTS _sel_excluded(id TEXT PRIMARY KEY);
+                         DELETE FROM _sel_excluded;",
+                    )?;
+                    let mut ex = tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id) VALUES(?)")?;
+                    for id in excluded_ids {
+                        ex.execute([id])?;
+                    }
+                    clauses.push("m.id NOT IN (SELECT id FROM _sel_excluded)".to_owned());
+                }
+                let where_sql = if clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!("WHERE {}", clauses.join(" AND "))
+                };
+                let h_idx = bind_vals.len() + 1;
+                bind_vals.push(Value::Integer(h_val));
+                let sql = format!(
+                    "INSERT INTO media_flags(media_id,is_favourite,rating,is_hidden)
+                     SELECT m.id, 0, 0, ?{h_idx}
+                     FROM media_files m
+                     {joins_sql}
+                     {where_sql}
+                     ON CONFLICT(media_id) DO UPDATE SET is_hidden=excluded.is_hidden"
+                );
+                let changed = tx.execute(&sql, rusqlite::params_from_iter(bind_vals))?;
+                if !excluded_ids.is_empty() {
+                    let _ = tx.execute("DELETE FROM _sel_excluded", []);
+                }
+                tx.commit()?;
+                Ok(changed)
+            }
+        }
     }
 
     pub fn list_albums(&self) -> Result<Vec<AlbumView>, Error> {
@@ -1512,9 +1868,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn add_to_album(&mut self, album_id: &str, media_ids: &[String]) -> Result<(), Error> {
         if media_ids.is_empty() {
             return Ok(());
@@ -1532,17 +1885,13 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn remove_from_album(&mut self, album_id: &str, media_ids: &[String]) -> Result<(), Error> {
         if media_ids.is_empty() {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
         {
-            let mut stmt =
-                tx.prepare("DELETE FROM album_items WHERE album_id=? AND media_id=?")?;
+            let mut stmt = tx.prepare("DELETE FROM album_items WHERE album_id=? AND media_id=?")?;
             for mid in media_ids {
                 stmt.execute(params![album_id, mid])?;
             }
@@ -1550,9 +1899,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn add_selection_to_album(
         &mut self,
@@ -1564,7 +1910,10 @@ impl Catalogue {
                 self.add_to_album(album_id, ids)?;
                 Ok(ids.len())
             }
-            SelectionDescriptor::AllMatching { query, excluded_ids } => {
+            SelectionDescriptor::AllMatching {
+                query,
+                excluded_ids,
+            } => {
                 let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
                 let tx = self.conn.transaction()?;
                 if !excluded_ids.is_empty() {
@@ -1573,7 +1922,8 @@ impl Catalogue {
                         [],
                     )?;
                     tx.execute("DELETE FROM _sel_excluded", [])?;
-                    let mut ex_stmt = tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id)VALUES(?)")?;
+                    let mut ex_stmt =
+                        tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id)VALUES(?)")?;
                     for eid in excluded_ids {
                         ex_stmt.execute([eid])?;
                     }
@@ -1610,7 +1960,10 @@ impl Catalogue {
                 self.remove_from_album(album_id, ids)?;
                 Ok(ids.len())
             }
-            SelectionDescriptor::AllMatching { query, excluded_ids } => {
+            SelectionDescriptor::AllMatching {
+                query,
+                excluded_ids,
+            } => {
                 let (joins_sql, mut clauses, mut bind_vals) = build_media_filter_sql(query);
                 let tx = self.conn.transaction()?;
                 if !excluded_ids.is_empty() {
@@ -1619,7 +1972,8 @@ impl Catalogue {
                         [],
                     )?;
                     tx.execute("DELETE FROM _sel_excluded", [])?;
-                    let mut ex_stmt = tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id)VALUES(?)")?;
+                    let mut ex_stmt =
+                        tx.prepare("INSERT OR IGNORE INTO _sel_excluded(id)VALUES(?)")?;
                     for eid in excluded_ids {
                         ex_stmt.execute([eid])?;
                     }
@@ -1787,9 +2141,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn list_backup_runs(&self) -> Result<Vec<BackupRunView>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id,profile_name,dest_path,layout,verify_mode,status,copied,skipped,failed,bytes_copied,started_at,finished_at
@@ -1874,7 +2225,9 @@ impl Catalogue {
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, Error> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0))
+            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
+                r.get(0)
+            })
             .optional()?)
     }
 
@@ -1975,9 +2328,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     #[allow(clippy::too_many_arguments)]
     pub fn append_face_clustering_result(
         &mut self,
@@ -1992,8 +2342,7 @@ impl Catalogue {
         let now = ts(Some(SystemTime::now())).unwrap_or(0);
         let tx = self.conn.transaction()?;
         {
-            let mut p_stmt =
-                tx.prepare("INSERT OR IGNORE INTO people(id,name)VALUES(?,NULL)")?;
+            let mut p_stmt = tx.prepare("INSERT OR IGNORE INTO people(id,name)VALUES(?,NULL)")?;
             let mut f_stmt = tx.prepare(
                 "INSERT INTO face_detections(id,media_id,person_id,bounds)VALUES(?,?,?,?)",
             )?;
@@ -2113,9 +2462,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn list_thumbnail_paths(&self) -> Result<std::collections::HashMap<String, String>, Error> {
         let mut stmt = self.conn.prepare("SELECT media_id,path FROM thumbnails")?;
         let mut rows = stmt.query([])?;
@@ -2128,7 +2474,17 @@ impl Catalogue {
 
     pub fn list_media_for_hashing(
         &self,
-    ) -> Result<Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)>, Error> {
+    ) -> Result<
+        Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        )>,
+        Error,
+    > {
         let mut stmt = self.conn.prepare(
             "SELECT m.id,m.path,t.path,mm.sha256,mm.perceptual_hash,m.size_bytes
              FROM media_files m
@@ -2174,9 +2530,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn save_duplicate_groups(&mut self, groups: &[DuplicateGroupResult]) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM duplicate_group_items", [])?;
@@ -2197,9 +2550,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn list_duplicate_groups(&self, kind: &str) -> Result<Vec<DuplicateGroupView>, Error> {
         let mut stmt = self.conn.prepare(
@@ -2232,6 +2582,7 @@ impl Catalogue {
                 thumbnail_path: r.get(12)?,
                 is_favourite: r.get::<_, i64>(13)? != 0,
                 rating: r.get(14)?,
+                is_hidden: false,
             };
             if let Some(last) = out.last_mut().filter(|g| g.id == gid) {
                 last.items.push(item);
@@ -2294,9 +2645,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn save_classifications_batch(
         &mut self,
         items: &[ClassificationResult],
@@ -2323,9 +2671,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn list_tags(&self) -> Result<Vec<CategoryCount>, Error> {
         let mut stmt = self.conn.prepare(
@@ -2403,9 +2748,8 @@ impl Catalogue {
         {
             let mut upd = tx.prepare("UPDATE face_detections SET person_id=? WHERE person_id=?")?;
             let mut del_proto = tx.prepare("DELETE FROM person_prototypes WHERE person_id=?")?;
-            let mut del_sugg = tx.prepare(
-                "DELETE FROM merge_suggestions WHERE person_a=? OR person_b=?",
-            )?;
+            let mut del_sugg =
+                tx.prepare("DELETE FROM merge_suggestions WHERE person_a=? OR person_b=?")?;
             let mut del = tx.prepare("DELETE FROM people WHERE id=?")?;
             for sid in source_ids {
                 if sid == target_id {
@@ -2420,9 +2764,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn save_face_clustering_result(
         &mut self,
@@ -2439,8 +2780,7 @@ impl Catalogue {
 
         let mut person_ids = Vec::with_capacity(clusters.len());
         {
-            let mut p_stmt =
-                tx.prepare("INSERT OR IGNORE INTO people(id,name)VALUES(?,NULL)")?;
+            let mut p_stmt = tx.prepare("INSERT OR IGNORE INTO people(id,name)VALUES(?,NULL)")?;
             let mut f_stmt = tx.prepare(
                 "INSERT INTO face_detections(id,media_id,person_id,bounds)VALUES(?,?,?,?)",
             )?;
@@ -2504,10 +2844,9 @@ impl Catalogue {
                  VALUES(?,?,?,'pending')",
             )?;
             for s in suggestions {
-                if let (Some(Some(pa)), Some(Some(pb))) = (
-                    person_ids.get(s.cluster_a),
-                    person_ids.get(s.cluster_b),
-                ) {
+                if let (Some(Some(pa)), Some(Some(pb))) =
+                    (person_ids.get(s.cluster_a), person_ids.get(s.cluster_b))
+                {
                     if pa != pb {
                         let (lo, hi) = if pa < pb { (pa, pb) } else { (pb, pa) };
                         s_stmt.execute(params![lo, hi, f64::from(s.similarity)])?;
@@ -2522,9 +2861,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn unassigned_face_count(&self) -> Result<i64, Error> {
         Ok(self.conn.query_row(
@@ -2599,7 +2935,11 @@ impl Catalogue {
     }
 
     /// Auto-merges pending suggestions >= `auto_merge_min` (e.g. 0.75) and rejects < `ask_min` (0.70).
-    pub fn enforce_merge_thresholds(&mut self, auto_merge_min: f64, ask_min: f64) -> Result<usize, Error> {
+    pub fn enforce_merge_thresholds(
+        &mut self,
+        auto_merge_min: f64,
+        ask_min: f64,
+    ) -> Result<usize, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT person_a, person_b, similarity FROM merge_suggestions
              WHERE status='pending' AND similarity >= ? ORDER BY similarity DESC",
@@ -2656,9 +2996,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     /// Streams enriched `OrganiseInput` records in keyset-paginated batches ordered by `m.id`.
     /// Fetches each 1:N relation (classifications, tags, face clusters, duplicate groups) in
@@ -2896,9 +3233,6 @@ impl Catalogue {
         Ok(())
     }
 
-
-
-
     pub fn list_organise_plan(&self) -> Result<Vec<OrganisePlanItemView>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT op.id,op.media_id,op.source_path,op.proposed_dest,op.reason,op.status,op.batch_id,t.path,
@@ -3071,11 +3405,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
-
-
 
     /// Idempotently updates `media_files.path`, `filename`, and `folders` counts for a single
     /// moved file. Safe to re-run during crash recovery: if `media_files.path` is already
@@ -3282,8 +3611,9 @@ impl Catalogue {
         let now = ts(Some(SystemTime::now())).unwrap_or(0);
         let tx = self.conn.transaction()?;
         {
-            let mut upd_plan =
-                tx.prepare("UPDATE organise_plans SET status='rolled_back',updated_at=? WHERE id=?")?;
+            let mut upd_plan = tx.prepare(
+                "UPDATE organise_plans SET status='rolled_back',updated_at=? WHERE id=?",
+            )?;
             let mut upd_media = tx.prepare(
                 "UPDATE media_files SET path=?,filename=? WHERE id=(SELECT media_id FROM organise_plans WHERE id=?)",
             )?;
@@ -3300,9 +3630,6 @@ impl Catalogue {
         tx.commit()?;
         Ok(())
     }
-
-
-
 
     pub fn media_missing_thumbnails(&self) -> Result<Vec<ThumbnailWorkItem>, Error> {
         self.media_missing_thumbnails_prioritized(None, true)
@@ -3735,7 +4062,8 @@ mod tests {
             other_item.id.to_string(),
             new_item.id.to_string(),
         );
-        c.add_scan(&root, &[done_item, other_item, new_item]).unwrap();
+        c.add_scan(&root, &[done_item, other_item, new_item])
+            .unwrap();
         c.save_classifications_batch(&[
             photoagent_intelligence::ClassificationResult {
                 media_id: done_id.clone(),
@@ -3784,7 +4112,8 @@ mod tests {
         let b_path = b.path.to_string_lossy().into_owned();
         c.add_scan(&root, &[a, b]).unwrap();
         c.set_favourite(&a_id, true).unwrap();
-        c.save_ai_tags_batch(&[(a_id.clone(), vec!["Travel".into()])]).unwrap();
+        c.save_ai_tags_batch(&[(a_id.clone(), vec!["Travel".into()])])
+            .unwrap();
 
         // Streaming batch of only b.jpg (simulating interrupted scan before a.jpg is seen)
         let root_id = c.ensure_root(&root).unwrap();
@@ -4096,7 +4425,8 @@ mod tests {
         c.add_scan(&root, &[s1, s2]).unwrap();
 
         let album = c.create_album("Keep").unwrap();
-        c.add_to_album(&album.id, &[id1.clone(), id2.clone()]).unwrap();
+        c.add_to_album(&album.id, &[id1.clone(), id2.clone()])
+            .unwrap();
         c.set_favourite(&id1, true).unwrap();
         c.set_rating(&id1, 5).unwrap();
         c.conn
@@ -4115,7 +4445,13 @@ mod tests {
             strategy: photoagent_organiser::OrganisationStrategy::CategoryFirst,
             ..Default::default()
         };
-        let tree = photoagent_organiser::generate_folder_tree("p1", &inputs[0].root_id, &inputs, &cfg, None);
+        let tree = photoagent_organiser::generate_folder_tree(
+            "p1",
+            &inputs[0].root_id,
+            &inputs,
+            &cfg,
+            None,
+        );
         let plan = photoagent_organiser::build_immutable_plan(&tree, &inputs, &root, &cfg);
         assert_eq!(plan.moves.len(), 2);
 
@@ -4177,9 +4513,132 @@ mod tests {
         })
         .unwrap();
         assert!(rb.errors.is_empty());
-        assert_eq!(c.media_detail(&id1).unwrap().unwrap().path, p1.to_string_lossy());
-        assert_eq!(c.media_detail(&id2).unwrap().unwrap().path, p2.to_string_lossy());
+        assert_eq!(
+            c.media_detail(&id1).unwrap().unwrap().path,
+            p1.to_string_lossy()
+        );
+        assert_eq!(
+            c.media_detail(&id2).unwrap().unwrap().path,
+            p2.to_string_lossy()
+        );
         assert_eq!(photoagent_filesystem::sha256_file(&p1).unwrap(), h1);
         assert_eq!(photoagent_filesystem::sha256_file(&p2).unwrap(), h2);
+    }
+
+    #[test]
+    fn geotagged_only_and_hidden_filters_and_selection_hide() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut c = Catalogue::open(&root.join("cat.db")).unwrap();
+        let mk = |name: &str| ScannedMedia {
+            id: Uuid::new_v4(),
+            root_path: root.clone(),
+            path: root.join(name),
+            filename: name.to_owned(),
+            size_bytes: 100,
+            mime_type: "image/jpeg".into(),
+            width: None,
+            height: None,
+            created_at: None,
+            modified_at: None,
+        };
+        let geo = mk("geo.jpg");
+        let plain = mk("plain.jpg");
+        let (geo_id, plain_id) = (geo.id.to_string(), plain.id.to_string());
+        c.add_scan(&root, &[geo, plain]).unwrap();
+        c.update_exif_metadata(
+            &geo_id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(19.0),
+            Some(72.8),
+        )
+        .unwrap();
+
+        let geo_res = c
+            .media_query(&MediaQuery {
+                geotagged_only: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(geo_res.len(), 1);
+        assert_eq!(geo_res[0].id, geo_id);
+
+        // Hide plain.jpg via SelectionDescriptor
+        let hidden = c
+            .set_hidden_selection(
+                &SelectionDescriptor::Explicit {
+                    ids: vec![plain_id.clone()],
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(hidden, 1);
+        assert_eq!(c.hidden_count().unwrap(), 1);
+
+        // Default query excludes hidden items
+        let visible = c.media_query(&MediaQuery::default()).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, geo_id);
+
+        // hidden_only returns only hidden items
+        let only_hidden = c
+            .media_query(&MediaQuery {
+                hidden_only: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(only_hidden.len(), 1);
+        assert_eq!(only_hidden[0].id, plain_id);
+        assert!(only_hidden[0].is_hidden);
+    }
+
+    #[test]
+    fn persists_and_batch_applies_non_destructive_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut c = Catalogue::open(&root.join("cat.db")).unwrap();
+        let mk = |name: &str, mime: &str| ScannedMedia {
+            id: Uuid::new_v4(),
+            root_path: root.clone(),
+            path: root.join(name),
+            filename: name.to_owned(),
+            size_bytes: 100,
+            mime_type: mime.to_owned(),
+            width: None,
+            height: None,
+            created_at: None,
+            modified_at: None,
+        };
+        let img = mk("a.jpg", "image/jpeg");
+        let vid = mk("v.mp4", "video/mp4");
+        let (img_id, vid_id) = (img.id.to_string(), vid.id.to_string());
+        c.add_scan(&root, &[img, vid]).unwrap();
+
+        let rec = c.upsert_media_edit(&img_id, 1, "fp1", "{\"brightness\":0.2}").unwrap();
+        assert_eq!(rec.schema_version, 1);
+        assert_eq!(c.get_media_edit(&img_id).unwrap().unwrap().edit_json, "{\"brightness\":0.2}");
+
+        c.delete_media_edit(&img_id).unwrap();
+        assert!(c.get_media_edit(&img_id).unwrap().is_none());
+
+        // Batch apply skips videos
+        let applied = c
+            .batch_apply_media_edit(
+                &SelectionDescriptor::AllMatching {
+                    query: MediaQuery::default(),
+                    excluded_ids: vec![],
+                },
+                1,
+                "{\"auto_contrast\":true}",
+            )
+            .unwrap();
+        assert_eq!(applied, 1);
+        assert!(c.get_media_edit(&img_id).unwrap().is_some());
+        assert!(c.get_media_edit(&vid_id).unwrap().is_none());
     }
 }

@@ -2,7 +2,7 @@ use crate::l2_normalize;
 use crossbeam_channel as chan;
 use half::f16;
 use image::{imageops::FilterType, RgbImage};
-use ort::{ep, environment::Environment, session::Session, value::Tensor};
+use ort::{environment::Environment, ep, session::Session, value::Tensor};
 use rayon::prelude::*;
 use std::{
     path::{Path, PathBuf},
@@ -146,7 +146,12 @@ pub fn build_session_cascade(
     trt_cache_dir: Option<&Path>,
 ) -> Result<(Session, ExecutionProviderKind), String> {
     // 1. TensorRT EP (Primary on NVIDIA with TensorRT runtime)
-    if dll_available(&["nvinfer_10.dll", "nvinfer_8.dll", "nvinfer.dll", "libnvinfer.so"]) {
+    if dll_available(&[
+        "nvinfer_10.dll",
+        "nvinfer_8.dll",
+        "nvinfer.dll",
+        "libnvinfer.so",
+    ]) {
         if let Ok(builder) = Session::builder(env) {
             let mut trt = ep::TensorRT::default().with_fp16(true);
             if let Some(cache) = trt_cache_dir {
@@ -362,7 +367,10 @@ pub fn run_arcface_batch(
                     || lower.contains("parameter is incorrect"))
                     && budget.halve_on_oom()
                 {
-                    tracing::warn!(new_batch = budget.batch_size, "GPU batch failed/OOM, halving batch size");
+                    tracing::warn!(
+                        new_batch = budget.batch_size,
+                        "GPU batch failed/OOM, halving batch size"
+                    );
                     continue;
                 }
                 return Err(err);
@@ -417,12 +425,16 @@ fn run_arcface_chunk_iobinding(
         .bind_input(input_name, &tensor)
         .map_err(|e| format!("IoBinding input failed: {e}"))?;
     binding
-        .bind_output_to_device(&out_name, &ort::memory::MemoryInfo::new(
-            ort::memory::AllocationDevice::CPU,
-            0,
-            ort::memory::AllocatorType::Arena,
-            ort::memory::MemoryType::Default,
-        ).map_err(|e| format!("MemoryInfo failed: {e}"))?)
+        .bind_output_to_device(
+            &out_name,
+            &ort::memory::MemoryInfo::new(
+                ort::memory::AllocationDevice::CPU,
+                0,
+                ort::memory::AllocatorType::Arena,
+                ort::memory::MemoryType::Default,
+            )
+            .map_err(|e| format!("MemoryInfo failed: {e}"))?,
+        )
         .map_err(|e| format!("IoBinding output failed: {e}"))?;
 
     let outputs = session

@@ -189,13 +189,18 @@ function Grid({
     let timer: number | undefined;
     const onScroll = () => {
       setScrolling(true);
+      void tauriApi.setThumbnailFastScroll(true);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setScrolling(false), 900);
+      timer = window.setTimeout(() => {
+        setScrolling(false);
+        void tauriApi.setThumbnailFastScroll(false);
+      }, 160);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       el.removeEventListener('scroll', onScroll);
       window.clearTimeout(timer);
+      void tauriApi.setThumbnailFastScroll(false);
     };
   }, []);
 
@@ -213,6 +218,7 @@ function Grid({
   }, [virtualRows, gridRows]);
 
   useEffect(() => {
+    if (scrolling) return;
     const missingVisible: string[] = [];
     for (const v of virtualRows) {
       const r = gridRows[v.index];
@@ -226,7 +232,7 @@ function Grid({
     if (missingVisible.length > 0) {
       void tauriApi.prioritizeThumbnails(missingVisible.slice(0, 64));
     }
-  }, [virtualRows, gridRows]);
+  }, [virtualRows, gridRows, scrolling]);
 
   const prevStartItemRef = useRef(windowStartItem);
   useLayoutEffect(() => {
@@ -400,6 +406,10 @@ function App() {
     const saved = window.localStorage?.getItem('photoagent_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
+  const [uiScale, setUiScale] = useState<number>(() => {
+    const saved = Number(window.localStorage?.getItem('photoagent_ui_scale'));
+    return [90, 100, 115, 125].includes(saved) ? saved : 100;
+  });
   const searchRef = useRef<HTMLInputElement>(null);
   const thumbnailRepairStarted = useRef(false);
 
@@ -419,11 +429,19 @@ function App() {
     window.localStorage?.setItem('photoagent_theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${((uiScale / 100) * 14).toFixed(2)}px`;
+    window.localStorage?.setItem('photoagent_ui_scale', String(uiScale));
+  }, [uiScale]);
+
   const buildQuery = useCallback(
     (offset: number, cursor?: PageCursor) => ({
       folder_path: navView === 'folders' ? selectedFolder : null,
       album_id: navView === 'album' ? selectedAlbumId : null,
       favourites_only: navView === 'favourites',
+      geotagged_only: filterPill === 'geotagged',
+      hidden_only: filterPill === 'hidden',
+      include_hidden: filterPill === 'hidden',
       media_kind: filterPill === 'image' ? 'image' : filterPill === 'video' ? 'video' : null,
       category:
         navView === 'screenshots'
@@ -803,6 +821,16 @@ function App() {
     setSelection(emptySelection());
     await refreshAll();
     showNotice(`Removed ${removed.toLocaleString()} item(s) from album.`);
+  };
+
+  const hideSelected = async (hide: boolean) => {
+    if (!hasAnySelection(selection)) return;
+    const descriptor = buildSelectionDescriptor();
+    if (descriptor.mode === 'explicit' && descriptor.ids.length === 0) return;
+    const changed = await tauriApi.setHiddenSelection(descriptor, hide);
+    setSelection(emptySelection());
+    await refreshAll();
+    showNotice(hide ? `Hid ${changed.toLocaleString()} item(s).` : `Unhid ${changed.toLocaleString()} item(s).`);
   };
 
   const runClassifyAndOcr = async () => {
@@ -1362,6 +1390,8 @@ function App() {
                 <option value="video">Videos only</option>
                 <option value="five_star">5★ Rated</option>
                 <option value="last_30">Last 30 days</option>
+                <option value="geotagged">Geotagged</option>
+                <option value="hidden">Hidden</option>
                 {tags.length > 0 && (
                   <optgroup label="AI Tags">
                     {tags.map((t) => (
@@ -1384,6 +1414,18 @@ function App() {
                 <option value="name_asc">Name A–Z</option>
                 <option value="size_desc">Largest first</option>
                 <option value="type_asc">Type</option>
+              </select>
+              <select
+                id="ui-scale"
+                aria-label="Interface scale"
+                title="Interface scaling"
+                value={uiScale}
+                onChange={(e) => setUiScale(Number(e.target.value))}
+              >
+                <option value={90}>Scale 90%</option>
+                <option value={100}>Scale 100%</option>
+                <option value={115}>Scale 115%</option>
+                <option value={125}>Scale 125%</option>
               </select>
               <label className="size-slider" htmlFor="thumb-size" title="Thumbnail size">
                 <span>Size</span>
@@ -1505,12 +1547,13 @@ function App() {
             )}
 
             {hasAnySelection(selection) && (
-              <div className="selection-bar">
-                <span>{formatSelectionLabel(selection)}</span>
+              <div className="selection-tray" role="region" aria-label="Selection tray">
+                <strong>{formatSelectionLabel(selection)}</strong>
                 <button type="button" className="mini" onClick={() => setSelection(selectAllMatching())}>
                   Select All
                 </button>
                 <select
+                  aria-label="Add selected to album"
                   defaultValue=""
                   onChange={(e) => {
                     if (e.target.value) void addSelectedToAlbum(e.target.value);
@@ -1531,6 +1574,39 @@ function App() {
                     Remove from Album
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => {
+                    const desc = buildSelectionDescriptor();
+                    void tauriApi
+                      .batchApplyEdit(desc, {
+                        rotate_steps: 0,
+                        flip_h: false,
+                        flip_v: false,
+                        brightness: 0,
+                        contrast: 0,
+                        saturation: 0,
+                        temperature: 0,
+                        highlights: 0,
+                        shadows: 0,
+                        fill_light: 0.12,
+                        grayscale: false,
+                        auto_contrast: true,
+                        auto_color: true,
+                      })
+                      .then((n) => showNotice(`Auto-enhanced ${n.toLocaleString()} photo(s) non-destructively.`));
+                  }}
+                >
+                  Auto Enhance
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  onClick={() => void hideSelected(filterPill !== 'hidden')}
+                >
+                  {filterPill === 'hidden' ? 'Unhide' : 'Hide'}
+                </button>
                 <button type="button" className="mini" onClick={() => setSelection(emptySelection())}>
                   Clear
                 </button>

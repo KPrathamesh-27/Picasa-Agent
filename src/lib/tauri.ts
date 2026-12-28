@@ -2,18 +2,22 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   Album,
   CategoryCount,
+  EditParams,
   Folder,
   FolderNodeDetails,
+  GeotaggedPoint,
   ImmutableOrganisationPlan,
   JournalExecutionResult,
   LibraryAnalysisReport,
   Media,
+  MediaEditView,
   MediaQueryResult,
   OrganiseConfig,
   OrganiserJournalSummary,
   ProposedFolderTree,
   Root,
   ScanOutcome,
+  ThumbnailMetrics,
   TreeMutationOp,
 } from '../types';
 
@@ -66,6 +70,38 @@ export const tauriApi = {
     safeInvoke<number>('generate_missing_thumbnails', { priorityFolder }, 0),
   prioritizeThumbnails: (mediaIds: string[]) =>
     safeInvoke<void>('prioritize_thumbnails', { mediaIds }, undefined),
+  setHiddenSelection: (selection: Record<string, unknown>, isHidden: boolean) =>
+    invoke<number>('set_hidden_selection', { selection, isHidden }),
+  getHiddenCount: () => safeInvoke<number>('get_hidden_count', undefined, 0),
+  getThumbnailMetrics: () =>
+    safeInvoke<ThumbnailMetrics>('get_thumbnail_metrics', undefined, {
+      l1_hits: 0,
+      l2_hits: 0,
+      l3_decodes: 0,
+      dedup_skips: 0,
+      cancelled_requests: 0,
+      fast_scroll_skips: 0,
+      l1_bytes: 0,
+      l1_entries: 0,
+      avg_decode_us: 0,
+      hit_rate: 0,
+    }),
+  setThumbnailFastScroll: (active: boolean) =>
+    safeInvoke<void>('set_thumbnail_fast_scroll', { active }, undefined),
+  listGeotaggedMedia: (limit = 500) =>
+    safeInvoke<GeotaggedPoint[]>('list_geotagged_media', { limit }, []),
+  getOsmTile: (z: number, x: number, y: number) =>
+    invoke<string>('get_osm_tile', { z, x, y }),
+  getMediaEdit: (mediaId: string) =>
+    safeInvoke<MediaEditView | null>('get_media_edit', { mediaId }, null),
+  saveMediaEdit: (mediaId: string, params: EditParams) =>
+    invoke<MediaEditView>('save_media_edit', { mediaId, params }),
+  resetMediaEdit: (mediaId: string) =>
+    invoke<void>('reset_media_edit', { mediaId }),
+  exportEditedCopy: (mediaId: string, destDir: string, params: EditParams) =>
+    invoke<string>('export_edited_copy', { mediaId, destDir, params }),
+  batchApplyEdit: (selection: Record<string, unknown>, params: EditParams) =>
+    invoke<number>('batch_apply_edit', { selection, params }),
   runIntelligenceClassification: (runOcr: boolean) =>
     invoke<MediaQueryResult>('run_intelligence_classification', { runOcr }),
   cancelIntelligenceTask: (task: string) =>

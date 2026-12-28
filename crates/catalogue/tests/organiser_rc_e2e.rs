@@ -2,8 +2,8 @@ use photoagent_catalogue::{Catalogue, MediaQuery};
 use photoagent_filesystem::sha256_file;
 use photoagent_organiser::{
     analyse_library, apply_tree_mutation, build_immutable_plan, execute_plan_with_journal,
-    generate_folder_tree, recover_journal, rollback_journal, MoveState, OrganiseConfig,
-    OrganisationStrategy, TreeMutationOp,
+    generate_folder_tree, recover_journal, rollback_journal, MoveState, OrganisationStrategy,
+    OrganiseConfig, TreeMutationOp,
 };
 use photoagent_scanner::ScannedMedia;
 use std::collections::HashMap;
@@ -22,11 +22,41 @@ fn rc_full_disposable_library_workflow_e2e() {
     fs::create_dir_all(root.join("DCIM/Camera")).unwrap();
 
     let files = [
-        ("beach_🌅.jpg", "image/jpeg", b"beach-jpeg-bytes".as_slice(), "Travel", 0.90),
-        ("mountain.dng", "image/x-adobe-dng", b"mountain-raw-bytes".as_slice(), "Nature", 0.86),
-        ("keep_protected.jpg", "image/jpeg", b"protected-bytes".as_slice(), "Family", 0.92),
-        ("exclude_me.png", "image/png", b"excluded-png-bytes".as_slice(), "Screenshots", 0.80),
-        ("unsorted_item.jpg", "image/jpeg", b"unsorted-bytes".as_slice(), "Other", 0.20),
+        (
+            "beach_🌅.jpg",
+            "image/jpeg",
+            b"beach-jpeg-bytes".as_slice(),
+            "Travel",
+            0.90,
+        ),
+        (
+            "mountain.dng",
+            "image/x-adobe-dng",
+            b"mountain-raw-bytes".as_slice(),
+            "Nature",
+            0.86,
+        ),
+        (
+            "keep_protected.jpg",
+            "image/jpeg",
+            b"protected-bytes".as_slice(),
+            "Family",
+            0.92,
+        ),
+        (
+            "exclude_me.png",
+            "image/png",
+            b"excluded-png-bytes".as_slice(),
+            "Screenshots",
+            0.80,
+        ),
+        (
+            "unsorted_item.jpg",
+            "image/jpeg",
+            b"unsorted-bytes".as_slice(),
+            "Other",
+            0.20,
+        ),
     ];
 
     let mut scanned = Vec::new();
@@ -66,8 +96,11 @@ fn rc_full_disposable_library_workflow_e2e() {
         cat.add_scan(&root, &scanned).unwrap();
         let album = cat.create_album("RC Favorites").unwrap();
         album_id = album.id.clone();
-        cat.add_to_album(&album_id, &[id_beach.clone(), id_mtn.clone(), id_prot.clone()])
-            .unwrap();
+        cat.add_to_album(
+            &album_id,
+            &[id_beach.clone(), id_mtn.clone(), id_prot.clone()],
+        )
+        .unwrap();
         cat.set_favourite(&id_beach, true).unwrap();
         cat.set_rating(&id_beach, 5).unwrap();
         drop(cat);

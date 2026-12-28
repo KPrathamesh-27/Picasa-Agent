@@ -48,6 +48,7 @@ struct AppState {
     watcher_paused: Arc<AtomicBool>,
     intel_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     thumb_priority: Arc<Mutex<std::collections::VecDeque<String>>>,
+    thumb_l1: Arc<photoagent_thumbnails::ThumbnailCacheL1>,
     backup_control: Arc<Mutex<Option<Arc<BackupControl>>>>,
     coordinator: Arc<coordinator::ResourceCoordinator>,
     supervisor: Arc<coordinator::BackgroundTaskSupervisor>,
@@ -85,6 +86,7 @@ fn cancel_intelligence_task(task: String, state: State<'_, AppState>) {
 }
 #[tauri::command]
 fn prioritize_thumbnails(media_ids: Vec<String>, state: State<'_, AppState>) {
+    state.thumb_l1.advance_generation();
     if let Ok(mut q) = state.thumb_priority.lock() {
         for id in media_ids.into_iter().rev() {
             if !q.contains(&id) {
@@ -95,6 +97,40 @@ fn prioritize_thumbnails(media_ids: Vec<String>, state: State<'_, AppState>) {
             q.pop_back();
         }
     }
+}
+
+#[tauri::command]
+fn set_hidden_selection(
+    selection: SelectionDescriptor,
+    is_hidden: bool,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    state
+        .catalogue
+        .lock()
+        .map_err(|e| e.to_string())?
+        .set_hidden_selection(&selection, is_hidden)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_hidden_count(state: State<'_, AppState>) -> Result<i64, String> {
+    state
+        .read_conn()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .hidden_count()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_thumbnail_metrics(state: State<'_, AppState>) -> photoagent_thumbnails::ThumbnailMetrics {
+    state.thumb_l1.metrics()
+}
+
+#[tauri::command]
+fn set_thumbnail_fast_scroll(active: bool, state: State<'_, AppState>) {
+    state.thumb_l1.set_fast_scroll(active);
 }
 struct WatcherPauseGuard(Arc<AtomicBool>);
 impl Drop for WatcherPauseGuard {
@@ -183,13 +219,17 @@ fn get_media_details(media_id: String, state: State<'_, AppState>) -> Result<Med
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Media not found".to_string())?;
 
-    if existing.camera_make.is_none() && existing.capture_at.is_none() {
+    if (existing.camera_make.is_none() && existing.capture_at.is_none())
+        || (existing.iso.is_none() && existing.lens_model.is_none())
+    {
         let exif = photoagent_metadata::extract_exif(Path::new(&existing.path));
         if exif.width.is_some()
             || exif.camera_make.is_some()
             || exif.camera_model.is_some()
             || exif.capture_at.is_some()
             || exif.gps_lat.is_some()
+            || exif.lens_model.is_some()
+            || exif.iso.is_some()
         {
             let db = state.catalogue.lock().map_err(|e| e.to_string())?;
             let _ = db.update_exif_metadata(
@@ -203,6 +243,14 @@ fn get_media_details(media_id: String, state: State<'_, AppState>) -> Result<Med
                 exif.gps_lat,
                 exif.gps_lon,
             );
+            let _ = db.update_extended_exif(
+                &media_id,
+                exif.lens_model.as_deref(),
+                exif.focal_length_mm,
+                exif.aperture_f,
+                exif.shutter_speed.as_deref(),
+                exif.iso,
+            );
             return db
                 .media_detail(&media_id)
                 .map_err(|e| e.to_string())?
@@ -210,6 +258,226 @@ fn get_media_details(media_id: String, state: State<'_, AppState>) -> Result<Med
         }
     }
     Ok(existing)
+}
+
+#[tauri::command]
+fn list_geotagged_media(
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<photoagent_catalogue::GeotaggedPoint>, String> {
+    state
+        .read_conn()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .list_geotagged_media(limit.unwrap_or(500))
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct MediaEditView {
+    params: photoagent_thumbnails::EditParams,
+    preview_path: Option<String>,
+    updated_at: i64,
+}
+
+#[tauri::command]
+async fn get_media_edit(
+    media_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<MediaEditView>, String> {
+    let read_cat = Arc::clone(state.read_conn());
+    let preview_dir = state.app_data_dir.join("edit_previews");
+    tauri::async_runtime::spawn_blocking(move || {
+        let (rec, detail) = {
+            let db = read_cat.lock().map_err(|e| e.to_string())?;
+            let rec = db.get_media_edit(&media_id).map_err(|e| e.to_string())?;
+            let detail = db.media_detail(&media_id).map_err(|e| e.to_string())?;
+            (rec, detail)
+        };
+        let Some(rec) = rec else {
+            return Ok(None);
+        };
+        let params = photoagent_thumbnails::EditParams::from_json(&rec.edit_json).unwrap_or_default();
+        let preview_path = if let Some(d) = detail {
+            if !params.is_identity() && !d.mime_type.starts_with("video/") {
+                photoagent_thumbnails::render_edit_preview(
+                    Path::new(&d.path),
+                    &preview_dir,
+                    &media_id,
+                    &params,
+                )
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(Some(MediaEditView {
+            params,
+            preview_path,
+            updated_at: rec.updated_at,
+        }))
+    })
+    .await
+    .map_err(|e| format!("Load edit failed: {e}"))?
+}
+
+#[tauri::command]
+async fn save_media_edit(
+    media_id: String,
+    params: photoagent_thumbnails::EditParams,
+    state: State<'_, AppState>,
+) -> Result<MediaEditView, String> {
+    let cat = Arc::clone(&state.catalogue);
+    let preview_dir = state.app_data_dir.join("edit_previews");
+    tauri::async_runtime::spawn_blocking(move || {
+        let detail = cat
+            .lock()
+            .map_err(|e| e.to_string())?
+            .media_detail(&media_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Media not found".to_string())?;
+        if params.is_identity() {
+            cat.lock()
+                .map_err(|e| e.to_string())?
+                .delete_media_edit(&media_id)
+                .map_err(|e| e.to_string())?;
+            return Ok(MediaEditView {
+                params,
+                preview_path: None,
+                updated_at: 0,
+            });
+        }
+        let preview_path = photoagent_thumbnails::render_edit_preview(
+            Path::new(&detail.path),
+            &preview_dir,
+            &media_id,
+            &params,
+        )
+        .map_err(|e| e.to_string())?;
+        let fp = format!("{}:{}", detail.size_bytes, detail.modified_at);
+        let rec = cat
+            .lock()
+            .map_err(|e| e.to_string())?
+            .upsert_media_edit(
+                &media_id,
+                photoagent_thumbnails::EDIT_SCHEMA_VERSION,
+                &fp,
+                &params.to_json(),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(MediaEditView {
+            params,
+            preview_path: Some(preview_path.to_string_lossy().into_owned()),
+            updated_at: rec.updated_at,
+        })
+    })
+    .await
+    .map_err(|e| format!("Save edit failed: {e}"))?
+}
+
+#[tauri::command]
+fn reset_media_edit(media_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .catalogue
+        .lock()
+        .map_err(|e| e.to_string())?
+        .delete_media_edit(&media_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_edited_copy(
+    media_id: String,
+    dest_dir: String,
+    params: photoagent_thumbnails::EditParams,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let read_cat = Arc::clone(state.read_conn());
+    tauri::async_runtime::spawn_blocking(move || {
+        let detail = read_cat
+            .lock()
+            .map_err(|e| e.to_string())?
+            .media_detail(&media_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Media not found".to_string())?;
+        let out = photoagent_thumbnails::export_edited_copy(
+            Path::new(&detail.path),
+            Path::new(&dest_dir),
+            &params,
+            92,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(out.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Export failed: {e}"))?
+}
+
+#[tauri::command]
+fn batch_apply_edit(
+    selection: SelectionDescriptor,
+    params: photoagent_thumbnails::EditParams,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    state
+        .catalogue
+        .lock()
+        .map_err(|e| e.to_string())?
+        .batch_apply_media_edit(
+            &selection,
+            photoagent_thumbnails::EDIT_SCHEMA_VERSION,
+            &params.to_json(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_osm_tile(z: u8, x: u32, y: u32, state: State<'_, AppState>) -> Result<String, String> {
+    let z = z.min(18);
+    let tile_path = state
+        .app_data_dir
+        .join("map_tiles")
+        .join(z.to_string())
+        .join(x.to_string())
+        .join(format!("{y}.png"));
+    if tile_path.exists() {
+        return Ok(tile_path.to_string_lossy().into_owned());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(p) = tile_path.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let tmp = tile_path.with_extension("png.tmp");
+        let url = format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+        let mut cmd = std::process::Command::new("curl.exe");
+        cmd.args([
+            "-fsSL",
+            "--max-time",
+            "8",
+            "-A",
+            "PhotoAgent/0.1 (local-first photo manager)",
+            "-o",
+            tmp.to_string_lossy().as_ref(),
+            &url,
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("Tile download failed".into());
+        }
+        std::fs::rename(&tmp, &tile_path).map_err(|e| e.to_string())?;
+        Ok(tile_path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Tile task failed: {e}"))?
 }
 #[tauri::command]
 fn set_favourite(
@@ -714,7 +982,15 @@ async fn run_duplicate_scan(
     tauri::async_runtime::spawn_blocking(move || {
         let _task_guard = supervisor.register("duplicates", Arc::clone(&cancel_flag))?;
         let start = Instant::now();
-        emit_intel(&window, "duplicates", "Duplicate Scan", 0.0, "Starting duplicate scan…", 0, false);
+        emit_intel(
+            &window,
+            "duplicates",
+            "Duplicate Scan",
+            0.0,
+            "Starting duplicate scan…",
+            0,
+            false,
+        );
         let rows = read_catalogue
             .lock()
             .map_err(|e| e.to_string())?
@@ -747,39 +1023,45 @@ async fn run_duplicate_scan(
             .num_threads(pool_threads)
             .build()
             .map_err(|e| e.to_string())?;
-        let hashed: Vec<(String, Option<String>, Option<String>, Option<u64>, bool)> = pool.install(|| {
-            rows.into_par_iter()
-                .enumerate()
-                .map(|(idx, (id, path, thumb_path, existing_sha, existing_phash, size_bytes))| {
-                    if cancel_flag.load(Ordering::Acquire) {
-                        return (id, existing_sha, existing_phash, None, false);
-                    }
-                    watchdog.enter(idx, &path);
-                    let dhash = existing_phash
-                        .as_deref()
-                        .and_then(|s| u64::from_str_radix(s, 16).ok())
-                        .or_else(|| {
-                            let target = thumb_path
+        let hashed: Vec<(String, Option<String>, Option<String>, Option<u64>, bool)> = pool
+            .install(|| {
+                rows.into_par_iter()
+                    .enumerate()
+                    .map(
+                        |(
+                            idx,
+                            (id, path, thumb_path, existing_sha, existing_phash, size_bytes),
+                        )| {
+                            if cancel_flag.load(Ordering::Acquire) {
+                                return (id, existing_sha, existing_phash, None, false);
+                            }
+                            watchdog.enter(idx, &path);
+                            let dhash = existing_phash
                                 .as_deref()
-                                .filter(|p| Path::new(p).is_file())
-                                .unwrap_or(&path);
-                            photoagent_duplicate_detection::compute_dhash(Path::new(target))
-                        });
-                    let sha = if existing_sha.is_some() {
-                        existing_sha.clone()
-                    } else if size_counts.get(&size_bytes).copied().unwrap_or(0) > 1 {
-                        photoagent_duplicate_detection::sha256_file(Path::new(&path)).ok()
-                    } else {
-                        None
-                    };
-                    watchdog.leave(idx, dhash.is_some());
-                    let phash_str = dhash.map(|h| format!("{h:016x}"));
-                    let dirty = (existing_sha.is_none() && sha.is_some())
-                        || (existing_phash.is_none() && phash_str.is_some());
-                    (id, sha, phash_str, dhash, dirty)
-                })
-                .collect()
-        });
+                                .and_then(|s| u64::from_str_radix(s, 16).ok())
+                                .or_else(|| {
+                                    let target = thumb_path
+                                        .as_deref()
+                                        .filter(|p| Path::new(p).is_file())
+                                        .unwrap_or(&path);
+                                    photoagent_duplicate_detection::compute_dhash(Path::new(target))
+                                });
+                            let sha = if existing_sha.is_some() {
+                                existing_sha.clone()
+                            } else if size_counts.get(&size_bytes).copied().unwrap_or(0) > 1 {
+                                photoagent_duplicate_detection::sha256_file(Path::new(&path)).ok()
+                            } else {
+                                None
+                            };
+                            watchdog.leave(idx, dhash.is_some());
+                            let phash_str = dhash.map(|h| format!("{h:016x}"));
+                            let dirty = (existing_sha.is_none() && sha.is_some())
+                                || (existing_phash.is_none() && phash_str.is_some());
+                            (id, sha, phash_str, dhash, dirty)
+                        },
+                    )
+                    .collect()
+            });
         drop(watchdog);
         let dhash_sha_ms = hash_start.elapsed().as_millis() as u64;
 
@@ -824,13 +1106,18 @@ async fn run_duplicate_scan(
             "duplicates",
             "Duplicate Scan",
             95.0,
-            format!("Saving {} new hashes & {} groups to SQLite…", to_save.len(), groups.len()),
+            format!(
+                "Saving {} new hashes & {} groups to SQLite…",
+                to_save.len(),
+                groups.len()
+            ),
             start.elapsed().as_millis() as u64,
             false,
         );
         let mut db = catalogue.lock().map_err(|e| e.to_string())?;
         db.save_hashes_batch(&to_save).map_err(|e| e.to_string())?;
-        db.save_duplicate_groups(&groups).map_err(|e| e.to_string())?;
+        db.save_duplicate_groups(&groups)
+            .map_err(|e| e.to_string())?;
 
         let elapsed_ms = start.elapsed().as_millis() as u64;
         emit_intel(
@@ -980,8 +1267,20 @@ async fn run_intelligence_classification(
     tauri::async_runtime::spawn_blocking(move || {
         let _task_guard = supervisor.register("classify", Arc::clone(&cancel_flag))?;
         let start = Instant::now();
-        let label = if run_ocr { "Classification & OCR" } else { "Visual Classification (GPU)" };
-        emit_intel(&window, "classify", label, 0.0, "Starting classification…", 0, false);
+        let label = if run_ocr {
+            "Classification & OCR"
+        } else {
+            "Visual Classification (GPU)"
+        };
+        emit_intel(
+            &window,
+            "classify",
+            label,
+            0.0,
+            "Starting classification…",
+            0,
+            false,
+        );
         let (mut inputs, thumb_map) = {
             let db = read_catalogue.lock().map_err(|e| e.to_string())?;
             let inp = db.list_classification_inputs().map_err(|e| e.to_string())?;
@@ -990,7 +1289,15 @@ async fn run_intelligence_classification(
         };
         let total = inputs.len();
         if total == 0 {
-            emit_intel(&window, "classify", label, 100.0, "All items already classified.", start.elapsed().as_millis() as u64, true);
+            emit_intel(
+                &window,
+                "classify",
+                label,
+                100.0,
+                "All items already classified.",
+                start.elapsed().as_millis() as u64,
+                true,
+            );
             return Ok(IntelligenceSummary {
                 classified: 0,
                 ocr_processed: 0,
@@ -1009,7 +1316,15 @@ async fn run_intelligence_classification(
 
         let mut ocr_count = 0usize;
         if run_ocr {
-            emit_intel(&window, "classify", label, 5.0, "Running local OCR…", start.elapsed().as_millis() as u64, false);
+            emit_intel(
+                &window,
+                "classify",
+                label,
+                5.0,
+                "Running local OCR…",
+                start.elapsed().as_millis() as u64,
+                false,
+            );
             let ocr_results: Vec<(String, String)> = inputs
                 .par_iter()
                 .filter(|inp| {
@@ -1050,7 +1365,10 @@ async fn run_intelligence_classification(
         let mut rule_batch = Vec::new();
         let mut need_clip = Vec::new();
         for (i, c) in classified.iter().enumerate() {
-            if c.category == "Other" && !inputs[i].mime_type.starts_with("video/") && clip_dir.is_some() {
+            if c.category == "Other"
+                && !inputs[i].mime_type.starts_with("video/")
+                && clip_dir.is_some()
+            {
                 need_clip.push(i);
             } else {
                 rule_batch.push(c.clone());
@@ -1065,9 +1383,25 @@ async fn run_intelligence_classification(
 
         if let Some(ref dir) = clip_dir {
             if !need_clip.is_empty() {
-                emit_intel(&window, "classify", label, 10.0, "Waiting for GPU execution slot…", start.elapsed().as_millis() as u64, false);
+                emit_intel(
+                    &window,
+                    "classify",
+                    label,
+                    10.0,
+                    "Waiting for GPU execution slot…",
+                    start.elapsed().as_millis() as u64,
+                    false,
+                );
                 let _gpu_permit = coordinator.acquire_gpu_blocking(&cancel_flag)?;
-                emit_intel(&window, "classify", label, 12.0, format!("Loading GPU vision model for {} items…", need_clip.len()), start.elapsed().as_millis() as u64, false);
+                emit_intel(
+                    &window,
+                    "classify",
+                    label,
+                    12.0,
+                    format!("Loading GPU vision model for {} items…", need_clip.len()),
+                    start.elapsed().as_millis() as u64,
+                    false,
+                );
                 let items: Vec<(String, PathBuf, Option<String>)> = need_clip
                     .par_iter()
                     .map(|&i| {
@@ -1105,7 +1439,15 @@ async fn run_intelligence_classification(
         } else {
             format!("Classified {cls_count} item(s) ({ocr_count} OCR).")
         };
-        emit_intel(&window, "classify", label, 100.0, finished_msg, elapsed_ms, true);
+        emit_intel(
+            &window,
+            "classify",
+            label,
+            100.0,
+            finished_msg,
+            elapsed_ms,
+            true,
+        );
         tracing::info!(
             task = "intelligence",
             classified = cls_count,
@@ -1191,9 +1533,11 @@ fn get_face_detector_model(state: State<'_, AppState>) -> Result<String, String>
         .map_err(|e| e.to_string())?
         .get_setting("face_detector_model")
         .map_err(|e| e.to_string())?;
-    Ok(photoagent_intelligence::onnx_faces::FaceDetectorModel::from_setting(val.as_deref())
-        .as_str()
-        .to_owned())
+    Ok(
+        photoagent_intelligence::onnx_faces::FaceDetectorModel::from_setting(val.as_deref())
+            .as_str()
+            .to_owned(),
+    )
 }
 #[tauri::command]
 fn set_face_detector_model(model: String, state: State<'_, AppState>) -> Result<(), String> {
@@ -1241,15 +1585,15 @@ fn get_face_processing_enabled(state: State<'_, AppState>) -> Result<bool, Strin
     Ok(val.as_deref() == Some("true"))
 }
 #[tauri::command]
-fn set_face_processing_enabled(
-    enabled: bool,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+fn set_face_processing_enabled(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
     state
         .catalogue
         .lock()
         .map_err(|e| e.to_string())?
-        .set_setting("face_processing_enabled", if enabled { "true" } else { "false" })
+        .set_setting(
+            "face_processing_enabled",
+            if enabled { "true" } else { "false" },
+        )
         .map_err(|e| e.to_string())
 }
 #[derive(Serialize)]
@@ -1303,10 +1647,8 @@ where
     }
     .min(total);
     let next_idx = AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(
-        usize,
-        Option<photoagent_intelligence::RgbImage>,
-    )>(32);
+    let (tx, rx) =
+        std::sync::mpsc::sync_channel::<(usize, Option<photoagent_intelligence::RgbImage>)>(32);
 
     std::thread::scope(|scope| {
         scope.spawn(move || {
@@ -2013,7 +2355,11 @@ fn list_people(state: State<'_, AppState>) -> Result<Vec<PersonView>, String> {
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn rename_person(person_id: String, name: String, state: State<'_, AppState>) -> Result<(), String> {
+fn rename_person(
+    person_id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state
         .catalogue
         .lock()
@@ -2054,7 +2400,15 @@ async fn generate_organise_plan(
     tauri::async_runtime::spawn_blocking(move || {
         let _task_guard = supervisor.register("organiser", Arc::clone(&cancel_flag))?;
         let start = Instant::now();
-        emit_intel(&window, "organiser", "AI Organiser", 0.0, "Scanning folder structure…", 0, false);
+        emit_intel(
+            &window,
+            "organiser",
+            "AI Organiser",
+            0.0,
+            "Scanning folder structure…",
+            0,
+            false,
+        );
 
         // 1. Run CLIP ViT-B/32 semantic tagging on images when available
         let clip_dir = locate_model_dir(
@@ -2207,7 +2561,9 @@ async fn generate_organise_plan(
                 watcher_paused.store(true, Ordering::Release);
                 let _pause_guard = WatcherPauseGuard(Arc::clone(&watcher_paused));
                 db.approve_all_organise_items().map_err(|e| e.to_string())?;
-                let approved = db.list_approved_organise_items().map_err(|e| e.to_string())?;
+                let approved = db
+                    .list_approved_organise_items()
+                    .map_err(|e| e.to_string())?;
                 let move_inputs: Vec<(String, PathBuf, PathBuf)> = approved
                     .into_iter()
                     .map(|(plan_id, _mid, src, dst)| (plan_id, src, dst))
@@ -2227,9 +2583,17 @@ async fn generate_organise_plan(
             "AI Organiser",
             100.0,
             if auto_exec {
-                format!("Organised {} file(s) in {:.1}s.", summary.proposed_count, elapsed_ms as f64 / 1000.0)
+                format!(
+                    "Organised {} file(s) in {:.1}s.",
+                    summary.proposed_count,
+                    elapsed_ms as f64 / 1000.0
+                )
             } else {
-                format!("Preview ready: {} file(s) grouped in {:.1}s.", summary.proposed_count, elapsed_ms as f64 / 1000.0)
+                format!(
+                    "Preview ready: {} file(s) grouped in {:.1}s.",
+                    summary.proposed_count,
+                    elapsed_ms as f64 / 1000.0
+                )
             },
             elapsed_ms,
             true,
@@ -2627,7 +2991,10 @@ async fn execute_organisation_plan_v2(
             if res.cancelled {
                 format!("Cancelled ({} completed).", res.completed)
             } else {
-                format!("Completed {} move(s), {} failed.", res.completed, res.failed)
+                format!(
+                    "Completed {} move(s), {} failed.",
+                    res.completed, res.failed
+                )
             },
             start.elapsed().as_millis() as u64,
             true,
@@ -2735,7 +3102,13 @@ async fn add_and_scan_root(
         )
         .map(|res| {
             if !res.cancelled {
-                spawn_thumbnail_worker(catalogue, cache, thumb_running, thumb_priority, Some(window));
+                spawn_thumbnail_worker(
+                    catalogue,
+                    cache,
+                    thumb_running,
+                    thumb_priority,
+                    Some(window),
+                );
             }
             res
         })
@@ -2783,7 +3156,13 @@ async fn rescan_root(
         )
         .map(|res| {
             if !res.cancelled {
-                spawn_thumbnail_worker(catalogue, cache, thumb_running, thumb_priority, Some(window));
+                spawn_thumbnail_worker(
+                    catalogue,
+                    cache,
+                    thumb_running,
+                    thumb_priority,
+                    Some(window),
+                );
             }
             res
         })
@@ -2808,7 +3187,9 @@ async fn generate_missing_thumbnails(
         return Ok(0);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let _task_guard = supervisor.register("thumbnails", Arc::clone(&cancel_scan)).ok();
+        let _task_guard = supervisor
+            .register("thumbnails", Arc::clone(&cancel_scan))
+            .ok();
         let res = repair_thumbnail_cache(
             catalogue,
             cache,
@@ -2835,7 +3216,14 @@ fn spawn_thumbnail_worker(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let dummy_cancel = AtomicBool::new(false);
-        let _ = repair_thumbnail_cache(catalogue, cache, None, thumb_priority, window, &dummy_cancel);
+        let _ = repair_thumbnail_cache(
+            catalogue,
+            cache,
+            None,
+            thumb_priority,
+            window,
+            &dummy_cancel,
+        );
         thumb_running.store(false, Ordering::SeqCst);
     });
 }
@@ -3343,6 +3731,8 @@ fn main() {
             let mut initial_roots = Vec::new();
             if let Ok(roots) = catalogue.roots() {
                 let scope = app.asset_protocol_scope();
+                let _ = scope.allow_directory(data.join("map_tiles"), true);
+                let _ = scope.allow_directory(data.join("edit_previews"), true);
                 for root in roots {
                     let _ = scope.allow_directory(&root.path, true);
                     initial_roots.push(PathBuf::from(root.path));
@@ -3520,6 +3910,7 @@ fn main() {
                     watcher_paused,
                     intel_cancels,
                     thumb_priority,
+                    thumb_l1: Arc::new(photoagent_thumbnails::ThumbnailCacheL1::new(64 * 1024 * 1024)),
                     backup_control: Arc::new(Mutex::new(None)),
                     coordinator: Arc::new(coordinator::ResourceCoordinator::new()),
                     supervisor: Arc::new(coordinator::BackgroundTaskSupervisor::new()),
@@ -3542,6 +3933,7 @@ fn main() {
                     watcher_paused,
                     intel_cancels,
                     thumb_priority,
+                    thumb_l1: Arc::new(photoagent_thumbnails::ThumbnailCacheL1::new(64 * 1024 * 1024)),
                     backup_control: Arc::new(Mutex::new(None)),
                     coordinator: Arc::new(coordinator::ResourceCoordinator::new()),
                     supervisor: Arc::new(coordinator::BackgroundTaskSupervisor::new()),
@@ -3619,7 +4011,18 @@ fn main() {
             remove_root,
             cancel_scan,
             generate_missing_thumbnails,
-            prioritize_thumbnails
+            prioritize_thumbnails,
+            set_hidden_selection,
+            get_hidden_count,
+            get_thumbnail_metrics,
+            set_thumbnail_fast_scroll,
+            list_geotagged_media,
+            get_osm_tile,
+            get_media_edit,
+            save_media_edit,
+            reset_media_edit,
+            export_edited_copy,
+            batch_apply_edit
         ])
         .build(tauri::generate_context!())
         .expect("build PhotoAgent")

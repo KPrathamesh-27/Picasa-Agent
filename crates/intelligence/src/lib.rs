@@ -106,7 +106,12 @@ pub fn laplacian_variance(luma: &[u8], w: usize, h: usize) -> f32 {
 
 /// Evaluates whether a detected face crop is high enough quality to seed a person cluster.
 /// Returns `(quality_score, is_core)`.
-pub fn compute_face_quality(width: u32, height: u32, lap_var: f32, yaw_angle: Option<f32>) -> (f32, bool) {
+pub fn compute_face_quality(
+    width: u32,
+    height: u32,
+    lap_var: f32,
+    yaw_angle: Option<f32>,
+) -> (f32, bool) {
     let min_dim = width.min(height) as f32;
     let res_score = ((min_dim - 24.0) / 96.0).clamp(0.0, 1.0);
     let sharpness = (lap_var / 150.0).clamp(0.0, 1.0);
@@ -224,16 +229,21 @@ pub fn detect_faces_with_crops(
 pub fn classify_image(input: &ClassificationInput) -> ClassificationResult {
     let lower_name = input.filename.to_ascii_lowercase();
     let lower_path = input.path.to_ascii_lowercase();
-    let lower_ocr = input
-        .ocr_text
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let lower_ocr = input.ocr_text.as_deref().unwrap_or("").to_ascii_lowercase();
 
     // 1. Receipts / Financial (OCR or filename keywords)
-    if ["receipt", "invoice", "subtotal", "total due", "tax", "order #", "transaction", "paid"]
-        .iter()
-        .any(|k| lower_ocr.contains(k) || lower_name.contains(k))
+    if [
+        "receipt",
+        "invoice",
+        "subtotal",
+        "total due",
+        "tax",
+        "order #",
+        "transaction",
+        "paid",
+    ]
+    .iter()
+    .any(|k| lower_ocr.contains(k) || lower_name.contains(k))
     {
         return ClassificationResult {
             media_id: input.media_id.clone(),
@@ -280,9 +290,16 @@ pub fn classify_image(input: &ClassificationInput) -> ClassificationResult {
     }
 
     // 4. Technology
-    if ["code", "terminal", "github", "error", "stacktrace", "vscode"]
-        .iter()
-        .any(|k| lower_ocr.contains(k) || lower_name.contains(k))
+    if [
+        "code",
+        "terminal",
+        "github",
+        "error",
+        "stacktrace",
+        "vscode",
+    ]
+    .iter()
+    .any(|k| lower_ocr.contains(k) || lower_name.contains(k))
     {
         return ClassificationResult {
             media_id: input.media_id.clone(),
@@ -314,9 +331,11 @@ pub fn classify_image(input: &ClassificationInput) -> ClassificationResult {
 
     // 7. Travel (GPS or travel folder keywords)
     if input.has_gps
-        || ["trip", "travel", "vacation", "holiday", "beach", "mountain", "flight"]
-            .iter()
-            .any(|k| lower_path.contains(k))
+        || [
+            "trip", "travel", "vacation", "holiday", "beach", "mountain", "flight",
+        ]
+        .iter()
+        .any(|k| lower_path.contains(k))
     {
         return ClassificationResult {
             media_id: input.media_id.clone(),
@@ -350,7 +369,10 @@ fn load_software_bitmap(path: &Path) -> Option<windows::Graphics::Imaging::Softw
     let clean = path.to_string_lossy();
     let clean = clean.strip_prefix(r"\\?\").unwrap_or(&clean);
     let hpath = HSTRING::from(clean);
-    let file = StorageFile::GetFileFromPathAsync(&hpath).ok()?.join().ok()?;
+    let file = StorageFile::GetFileFromPathAsync(&hpath)
+        .ok()?
+        .join()
+        .ok()?;
     let stream = file.OpenAsync(FileAccessMode::Read).ok()?.join().ok()?;
     let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
     decoder.GetSoftwareBitmapAsync().ok()?.join().ok()
@@ -478,7 +500,10 @@ mod tests {
         assert!(!is_core_tiny, "Tiny <40px face must not be core");
 
         let (_, is_core_profile) = compute_face_quality(120, 120, 300.0, Some(52.0));
-        assert!(!is_core_profile, "Extreme profile yaw >40° must not be core");
+        assert!(
+            !is_core_profile,
+            "Extreme profile yaw >40° must not be core"
+        );
 
         let (q_good, is_core_good) = compute_face_quality(120, 120, 220.0, Some(5.0));
         assert!(is_core_good);

@@ -151,7 +151,10 @@ pub fn build_immutable_plan(
                         .unwrap_or(&dest_dir.to_string_lossy())
                         .to_lowercase();
                     if !norm_dst.starts_with(&norm_root_lower) {
-                        return Err(format!("Destination escapes library root: {}", dest_dir.display()));
+                        return Err(format!(
+                            "Destination escapes library root: {}",
+                            dest_dir.display()
+                        ));
                     }
                     validate_move_paths(root_path, &inp.source_path, &raw_dest)
                         .map_err(|e| e.to_string())
@@ -165,7 +168,10 @@ pub fn build_immutable_plan(
             let final_dest = if used_lower.insert(raw_key) {
                 raw_dest.clone()
             } else {
-                let stem = raw_dest.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+                let stem = raw_dest
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file");
                 let ext = raw_dest
                     .extension()
                     .and_then(|e| e.to_str())
@@ -534,7 +540,10 @@ where
             }
             validate_move_paths(root, src, dst).map_err(|e| e.to_string())?;
             if destination_exists_ci(dst).map_err(|e| e.to_string())? {
-                return Err(format!("Destination appeared during execution: {}", dst.display()));
+                return Err(format!(
+                    "Destination appeared during execution: {}",
+                    dst.display()
+                ));
             }
             let src_hash = sha256_file(src).map_err(|e| e.to_string())?;
 
@@ -801,17 +810,23 @@ where
     for spec in &parsed.moves {
         let src = Path::new(&spec.source_path);
         let dst = Path::new(&spec.dest_path);
-        let (state, tmp_opt, sha_opt) = parsed
-            .latest
-            .get(&spec.media_id)
-            .cloned()
-            .unwrap_or((MoveState::Pending, None, None));
+        let (state, tmp_opt, sha_opt) =
+            parsed
+                .latest
+                .get(&spec.media_id)
+                .cloned()
+                .unwrap_or((MoveState::Pending, None, None));
 
         let res: Result<(MoveState, String, Option<String>), String> = (|| match state {
             MoveState::Completed => Ok((MoveState::Completed, spec.dest_path.clone(), sha_opt)),
             MoveState::Failed => Ok((MoveState::Failed, spec.source_path.clone(), None)),
             MoveState::DatabaseCommitted => {
-                commit_db(&spec.media_id, &spec.source_path, &spec.dest_path, &parsed.batch_id)?;
+                commit_db(
+                    &spec.media_id,
+                    &spec.source_path,
+                    &spec.dest_path,
+                    &parsed.batch_id,
+                )?;
                 jw.transition(
                     &spec.media_id,
                     MoveState::Completed,
@@ -823,7 +838,12 @@ where
                 Ok((MoveState::Completed, spec.dest_path.clone(), sha_opt))
             }
             MoveState::FilesystemCommitted => {
-                commit_db(&spec.media_id, &spec.source_path, &spec.dest_path, &parsed.batch_id)?;
+                commit_db(
+                    &spec.media_id,
+                    &spec.source_path,
+                    &spec.dest_path,
+                    &parsed.batch_id,
+                )?;
                 jw.transition(
                     &spec.media_id,
                     MoveState::DatabaseCommitted,
@@ -861,9 +881,20 @@ where
                     if src.exists() {
                         let _ = fs::remove_file(src);
                     }
-                    commit_db(&spec.media_id, &spec.source_path, &spec.dest_path, &parsed.batch_id)?;
-                    jw.transition(&spec.media_id, MoveState::Completed, None, Some(&dst_sha), None)
-                        .map_err(|e| e.to_string())?;
+                    commit_db(
+                        &spec.media_id,
+                        &spec.source_path,
+                        &spec.dest_path,
+                        &parsed.batch_id,
+                    )?;
+                    jw.transition(
+                        &spec.media_id,
+                        MoveState::Completed,
+                        None,
+                        Some(&dst_sha),
+                        None,
+                    )
+                    .map_err(|e| e.to_string())?;
                     Ok((MoveState::Completed, spec.dest_path.clone(), Some(dst_sha)))
                 } else if let Some(ref tmp) = tmp_opt {
                     let tp = Path::new(tmp);
@@ -872,7 +903,12 @@ where
                         if src.exists() {
                             fs::remove_file(src).map_err(|e| e.to_string())?;
                         }
-                        commit_db(&spec.media_id, &spec.source_path, &spec.dest_path, &parsed.batch_id)?;
+                        commit_db(
+                            &spec.media_id,
+                            &spec.source_path,
+                            &spec.dest_path,
+                            &parsed.batch_id,
+                        )?;
                         jw.transition(
                             &spec.media_id,
                             MoveState::Completed,
@@ -900,11 +936,25 @@ where
                     if let Some(ref expected) = sha_opt {
                         let dst_sha = sha256_file(dst).map_err(|e| e.to_string())?;
                         if &dst_sha != expected {
-                            return Err(format!("Destination SHA-256 mismatch during recovery: {}", dst.display()));
+                            return Err(format!(
+                                "Destination SHA-256 mismatch during recovery: {}",
+                                dst.display()
+                            ));
                         }
-                        commit_db(&spec.media_id, &spec.source_path, &spec.dest_path, &parsed.batch_id)?;
-                        jw.transition(&spec.media_id, MoveState::Completed, None, Some(&dst_sha), None)
-                            .map_err(|e| e.to_string())?;
+                        commit_db(
+                            &spec.media_id,
+                            &spec.source_path,
+                            &spec.dest_path,
+                            &parsed.batch_id,
+                        )?;
+                        jw.transition(
+                            &spec.media_id,
+                            MoveState::Completed,
+                            None,
+                            Some(&dst_sha),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?;
                         Ok((MoveState::Completed, spec.dest_path.clone(), Some(dst_sha)))
                     } else {
                         Err(format!(
@@ -913,7 +963,10 @@ where
                         ))
                     }
                 } else {
-                    Err(format!("Neither source nor destination exists for {}", spec.media_id))
+                    Err(format!(
+                        "Neither source nor destination exists for {}",
+                        spec.media_id
+                    ))
                 }
             }
         })();
@@ -973,11 +1026,12 @@ where
     let mut failed = 0usize;
 
     for spec in parsed.moves.iter().rev() {
-        let (state, _, sha_opt) = parsed
-            .latest
-            .get(&spec.media_id)
-            .cloned()
-            .unwrap_or((MoveState::Pending, None, None));
+        let (state, _, sha_opt) =
+            parsed
+                .latest
+                .get(&spec.media_id)
+                .cloned()
+                .unwrap_or((MoveState::Pending, None, None));
         if !matches!(
             state,
             MoveState::Completed | MoveState::DatabaseCommitted | MoveState::FilesystemCommitted
@@ -1151,7 +1205,8 @@ mod tests {
                 .unwrap();
             if crash_at == MoveState::Started {
                 let mut f = OpenOptions::new().append(true).open(&jpath).unwrap();
-                f.write_all(b"{\"kind\":\"transition\",\"corrupted_tail").unwrap();
+                f.write_all(b"{\"kind\":\"transition\",\"corrupted_tail")
+                    .unwrap();
             }
 
             let rec = recover_journal(&jpath, |mid, _old, new_p, _bid| {
@@ -1159,7 +1214,11 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert!(rec.errors.is_empty(), "recovery errors at {crash_at:?}: {:?}", rec.errors);
+            assert!(
+                rec.errors.is_empty(),
+                "recovery errors at {crash_at:?}: {:?}",
+                rec.errors
+            );
 
             // Every moved/unmoved media_id must point to an existing, SHA-256-verified file!
             for (mid, p) in &db_paths {
